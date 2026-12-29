@@ -27,6 +27,8 @@ pub struct Ambient {
     jitter: Vec<f32>,
     grain: Arc<RenderImage>,
     image: Option<Arc<RenderImage>>,
+    /// Mitte und halbe Kantenlänge des Covers, gemessen an der Fensterhöhe.
+    halo: [f32; 3],
     dirty: bool,
 }
 
@@ -49,6 +51,7 @@ impl Ambient {
             jitter,
             grain,
             image: None,
+            halo: [0.; 3],
             dirty: true,
         }
     }
@@ -79,7 +82,8 @@ impl Ambient {
         }
     }
 
-    pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+    /// `cover`: Fläche des Covers, sie bekommt einen weichen Schein.
+    pub fn paint(&mut self, bounds: Bounds<Pixels>, cover: Bounds<Pixels>, window: &mut Window) {
         let tile = px(GRAIN as f32 / window.scale_factor());
         let mut y = bounds.top();
         while y < bounds.bottom() {
@@ -91,9 +95,13 @@ impl Ambient {
             }
             y += tile;
         }
-        if self.dirty || self.image.is_none() {
+        let height = bounds.size.height.max(px(1.));
+        let center = cover.center() - bounds.center();
+        let halo = [center.x / height, center.y / height, cover.size.width / height / 2.];
+        if self.dirty || self.image.is_none() || self.halo != halo {
             self.dirty = false;
-            let image = self.render(bounds.size.width / bounds.size.height.max(px(1.)));
+            self.halo = halo;
+            let image = self.render(bounds.size.width / height);
             if let Some(old) = self.image.replace(image) {
                 let _ = window.drop_image(old);
             }
@@ -129,6 +137,9 @@ impl Ambient {
             (angle.cos() * reach * wide * 0.62, angle.sin() * reach * 0.62, 1. / (radius * radius))
         });
         let base = self.colors[0].map(|c| c * 0.42);
+        let [halo_x, halo_y, halo_size] = self.halo;
+        let glow = self.colors[0].map(|c| c * (0.66 / self.colors[0][0].max(0.1)).clamp(1., 1.4));
+        let glow_strength = 0.46 + 0.07 * (t * 0.7).sin();
         let pull = 1. / wide.max(1.).powf(0.5);
         image(WIDTH, HEIGHT, |index, pixel| {
             let u = ((index % WIDTH) as f32 + 0.5) / WIDTH as f32 * 2. - 1.;
@@ -149,8 +160,16 @@ impl Ambient {
             }
             // Zum Rand und nach unten dunkler, dort stehen Schrift und Regler.
             let edge = (u * u * 0.55 + v * v * 0.45).min(1.);
-            let shade = (1. - 0.42 * edge * edge) * (1. - 0.16 * (v * 0.5 + 0.5));
-            let rgb = to_linear_rgb(lab.map(|c| c / total * shade));
+            let shade = (1. - 0.36 * edge * edge) * (1. - 0.24 * (v * 0.5 + 0.5));
+            // Schein um das Cover, als Teil der Textur, damit er keine Stufen bildet.
+            let outside = |at: f32, center: f32| ((at - center).abs() - halo_size * 0.5).max(0.);
+            let gap = outside(u * wide * 0.5, halo_x).hypot(outside(v * 0.5, halo_y));
+            let near = glow_strength * (-gap * gap * 26.).exp();
+            let lab = std::array::from_fn(|i| {
+                let color = lab[i] / total * shade;
+                color + (glow[i] * shade - color) * near
+            });
+            let rgb = to_linear_rgb(lab);
             for channel in 0..3 {
                 let place = rgb[2 - channel].clamp(0., 1.) * 4096.;
                 let low = place as usize;
@@ -189,13 +208,17 @@ fn blob_colors(palette: &[u32]) -> [Lab; BLOBS] {
     let palette = if palette.is_empty() { &[0x5e5d5a][..] } else { palette };
     std::array::from_fn(|i| {
         let [l, a, b] = from_rgb(palette[i % palette.len()]);
+        let (chroma, mut hue) = (a.hypot(b), b.atan2(a));
         let round = i / palette.len();
         let light = [1., 0.68, 0.86, 0.56, 0.94, 0.62, 0.78][round];
-        let (sin, cos) = ([0f32, 0.3, -0.35, 0.15, -0.2, 0.4, -0.1][round]).sin_cos();
         // Hell genug zum Leuchten, dunkel genug für weiße Schrift.
-        let lifted = l.clamp(0.36, 0.62) * light;
-        let scale = (lifted / l.max(0.05)).clamp(0.6, 1.25);
-        [lifted, (a * cos - b * sin) * scale, (a * sin + b * cos) * scale]
+        let lifted = l.clamp(0.38, 0.68) * light;
+        // Abgedunkeltes Gelb wirkt oliv und trüb, zu Orange hin gedreht bleibt es warm.
+        let yellow = (1. - (hue - 1.75).abs() / 0.6).max(0.);
+        hue -= yellow * (l - lifted).clamp(0., 0.4) * 2.2;
+        hue += [0., 0.3, -0.35, 0.15, -0.2, 0.4, -0.1][round];
+        let chroma = (chroma * (lifted / l.max(0.05)).clamp(0.75, 1.25) * 1.12).min(0.21);
+        [lifted, chroma * hue.cos(), chroma * hue.sin()]
     })
 }
 
@@ -249,7 +272,7 @@ mod tests {
     #[test]
     fn grey_covers_stay_grey_and_dark_enough_for_text() {
         for [l, a, b] in blob_colors(&[0xf5f5f5, 0x8c8a86]) {
-            assert!(l <= 0.62 && a.abs() < 0.01 && b.abs() < 0.02);
+            assert!(l <= 0.68 && a.abs() < 0.01 && b.abs() < 0.02);
         }
         assert_eq!(blob_colors(&[]).len(), BLOBS);
     }

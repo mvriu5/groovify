@@ -30,7 +30,9 @@ pub struct State {
     soloist: Soloist,
     key: Entity<TextInput>,
     confirm_remove: bool,
+    /// Farben und das Cover, von dem sie stammen.
     palette: Vec<u32>,
+    palette_cover: SharedString,
     full: Option<fullscreen::Fullscreen>,
 }
 
@@ -52,6 +54,7 @@ impl State {
             key,
             confirm_remove: false,
             palette: Vec::new(),
+            palette_cover: "".into(),
             full: None,
         }
     }
@@ -89,9 +92,17 @@ impl Root {
                 self.player.menu = None;
                 self.player.devices.clear();
             }
-            Event::NowPlaying(Some(track)) => self.fullscreen_track(track),
-            Event::Accent { palette, .. } => {
+            Event::NowPlaying(Some(track)) => {
+                self.fullscreen_track(track);
+                // Ohne Cover kommen keine neuen Farben, die alten passen aber nicht mehr.
+                if track.cover.is_empty() && !self.player.palette_cover.is_empty() {
+                    self.player.palette.clear();
+                    self.fullscreen_palette();
+                }
+            }
+            Event::Accent { cover, palette, .. } => {
                 self.player.palette = palette.clone();
+                self.player.palette_cover = cover.clone();
                 self.fullscreen_palette();
             }
             _ => {}
@@ -249,7 +260,7 @@ impl Root {
             if locked {
                 return s
                     .id("volume-locked")
-                    .opacity(0.32)
+                    .opacity(0.42)
                     .cursor_not_allowed()
                     .tooltip(tip("Lautstärke bitte direkt am Gerät regeln"))
                     .child(div().size_8().flex_none().flex().items_center().justify_center().child(glyph(

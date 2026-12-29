@@ -9,7 +9,7 @@ use std::{
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, BoxShadow, Context, ElementId, FontWeight, ImageSource,
     ImgResourceLoader, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Resource, Role,
-    SharedString, Task, Window, canvas, div, img, prelude::*, px, relative,
+    SharedString, Task, Window, canvas, div, img, point, prelude::*, px, relative, size,
 };
 
 use super::{super::{Root, clock, cover, glyph}, ambient::Ambient};
@@ -28,13 +28,15 @@ const IDLE: Duration = Duration::from_secs(3);
 struct Picture {
     url: SharedString,
     seed: SharedString,
+    /// Nur diese Ansicht nutzt die große Fassung, danach kann sie aus dem Speicher.
+    own: bool,
 }
 
 impl Picture {
     fn of(track: Option<&Track>) -> Self {
-        track.map_or(Self { url: "".into(), seed: "".into() }, |track| Self {
-            url: cover_at(&track.cover, 640),
-            seed: track.album.clone(),
+        track.map_or(Self { url: "".into(), seed: "".into(), own: false }, |track| {
+            let url = cover_at(&track.cover, 640);
+            Self { own: url != track.cover, url, seed: track.album.clone() }
         })
     }
 
@@ -43,6 +45,13 @@ impl Picture {
             return true;
         }
         window.use_asset::<ImgResourceLoader>(&Resource::Uri(self.url.to_string().into()), cx).is_some()
+    }
+}
+
+/// Gibt das große Cover frei. Dekodiert belegt jedes gut anderthalb Megabyte.
+fn forget(picture: Picture, cx: &mut Context<Root>) {
+    if picture.own {
+        ImageSource::from(picture.url).remove_asset(cx);
     }
 }
 
@@ -165,6 +174,7 @@ impl Root {
             return;
         }
         let Some(full) = self.player.full.take() else { return };
+        forget(full.picture.clone(), cx);
         let window = self.player.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, _| full.ambient.borrow_mut().release(window));
@@ -175,8 +185,13 @@ impl Root {
     /// Jeder Aufruf gehört zu genau einem Öffnen oder Schließen, das Fenster kehrt also immer zurück.
     fn toggle_window(&self, cx: &mut Context<Self>) {
         let window = self.player.window;
+        let focus = self.focus.clone();
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
+            let _ = window.update(cx, |_, window, cx| {
+                // Sonst landen Tasten in einem Textfeld, das gerade niemand sieht.
+                window.focus(&focus, cx);
+                window.toggle_fullscreen();
+            });
         });
     }
 
@@ -186,6 +201,12 @@ impl Root {
             full.chrome.turn(0., 0.7);
             full.cursor = Some(HiddenCursor::new());
             cx.notify();
+        }
+        if full.swap.get().is_some_and(|swap| swap.done())
+            && let Some(old) = full.previous.take()
+            && old != full.picture
+        {
+            forget(old, cx);
         }
     }
 
@@ -223,14 +244,19 @@ impl Root {
             return;
         }
         full.mouse = event.position;
+        if full.seeking.is_some() {
+            full.seeking = Some(share(event.position.x, full.seek_bounds.get()));
+            cx.notify();
+        }
+        self.show_chrome(cx);
+    }
+
+    fn show_chrome(&mut self, cx: &mut Context<Self>) {
+        let Some(full) = self.player.full.as_mut().filter(|full| !full.leaving()) else { return };
         full.moved = Instant::now();
         if full.chrome.to == 0. {
             full.chrome.turn(1., 0.25);
             full.cursor = None;
-            cx.notify();
-        }
-        if full.seeking.is_some() {
-            full.seeking = Some(share(event.position.x, full.seek_bounds.get()));
             cx.notify();
         }
     }
@@ -263,7 +289,6 @@ impl Root {
         let (width, height) = (area.width.as_f32(), area.height.as_f32());
         let chrome = full.chrome.value();
         let place = Placement::new(width, height, chrome);
-        let glow = self.accent.opacity(0.30);
         let ambient = full.ambient.clone();
         let artwork = div()
             .absolute()
@@ -272,10 +297,10 @@ impl Root {
             .size(px(place.size))
             .rounded(px(place.radius))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), glow.into()).blur_radius(px(place.size * 0.16)),
-                BoxShadow::new(px(0.), px(place.size * 0.06), gpui::black().opacity(0.55))
-                    .blur_radius(px(place.size * 0.12))
-                    .spread_radius(px(place.size * -0.03)),
+                BoxShadow::new(px(0.), px(place.size * 0.03), gpui::black().opacity(0.42))
+                    .blur_radius(px(place.size * 0.06))
+                    .spread_radius(px(place.size * -0.02)),
+                BoxShadow::new(px(0.), px(2.), gpui::black().opacity(0.25)).blur_radius(px(8.)),
             ])
             .when_some(full.previous.clone().filter(|_| swapping), |s, picture| s.child(layer(&picture, &place)))
             .child(
@@ -296,6 +321,7 @@ impl Root {
                 .bg(theme::SIDEBAR)
                 .opacity(full.shown.value())
                 .on_mouse_move(cx.listener(Self::fullscreen_mouse))
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.show_chrome(cx)))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.fullscreen_release(cx)))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -306,12 +332,17 @@ impl Root {
                     }),
                 )
                 .child(
-                    canvas(|_, _, _| {}, move |bounds, _, window, _| ambient.borrow_mut().paint(bounds, window))
+                    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                        let origin = bounds.origin + point(px(place.left), px(place.top));
+                        let picture = Bounds::new(origin, size(px(place.size), px(place.size)));
+                        ambient.borrow_mut().paint(bounds, picture, window)
+                    })
                         .absolute()
                         .size_full(),
                 )
                 .child(artwork)
-                .when(chrome > 0.01, |s| s.child(self.render_chrome(full, &place, chrome, cx)))
+                // Schneller weg als das Cover, das beim Wachsen nach unten rückt.
+                .when(chrome > 0.6, |s| s.child(self.render_chrome(full, &place, (chrome - 0.6) / 0.4, cx)))
                 .into_any_element(),
         )
     }
@@ -350,7 +381,7 @@ impl Root {
             .child(div().text_size(px(16.)).line_height(px(24.)).text_color(soft).truncate().child(artists))
             .with_animation(
                 ElementId::Name(format!("full-title-{uri}").into()),
-                Animation::new(Duration::from_millis(500)).with_easing(gpui::ease_in_out),
+                Animation::new(Duration::from_millis(500)).with_easing(gpui::ease_in_out).with_max_fps(60.),
                 |s, t| s.opacity(t),
             );
         div()
@@ -486,7 +517,7 @@ fn next_frame(full: &Fullscreen, interval: f32, window: &mut Window, cx: &mut Co
 }
 
 fn layer(picture: &Picture, place: &Placement) -> impl IntoElement {
-    cover(&"".into(), &picture.seed, place.size, place.radius).absolute().when(!picture.url.is_empty(), |s| {
+    cover(&"".into(), &picture.seed, place.size, place.radius).absolute().when(picture.seed.is_empty(), |s| s.bg(gpui::rgb(0x2a2a2c))).when(!picture.url.is_empty(), |s| {
         s.child(
             img(ImageSource::from(picture.url.clone()))
                 .size_full()
@@ -527,6 +558,7 @@ const PANEL: f32 = 176.;
 const GAP: f32 = 32.;
 
 /// Lage von Cover und Reglern. Ohne Regler rückt das Cover in die Mitte und wächst etwas.
+#[derive(Clone, Copy)]
 struct Placement {
     left: f32,
     top: f32,
