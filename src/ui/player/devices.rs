@@ -59,7 +59,7 @@ impl Root {
 
     pub(in crate::ui) fn render_device_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.player.menu.as_ref()?;
-        let bottom = self.player_height() + 8.;
+        let bottom = super::BAR + 9.;
         let height = (window.viewport_size().height - px(bottom + 48.)).min(px(440.));
         let devices = &self.player.devices;
         let setup = self.player.soloist != Soloist::Ready && devices.iter().all(|device| !device.local);

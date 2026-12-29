@@ -37,14 +37,21 @@ impl Root {
                         sidebar_row("home".into(), "Startseite".into(), self.view == View::Home)
                             .on_click(cx.listener(|this, _, _, cx| this.open(View::Home, cx)))
                             .child(home.child(glyph("home", 18., theme::TEXT)))
-                            .child(sidebar_text("Startseite".into(), None)),
+                            .child(sidebar_text("Startseite".into(), None, theme::TEXT)),
                     )
                     .child(
                         sidebar_row("liked".into(), "Lieblingssongs".into(), self.view == View::Liked)
                             .on_click(cx.listener(|this, _, _, cx| this.open(View::Liked, cx)))
                             .on_hover(self.prefetch_on_hover(View::Liked, cx))
-                            .child(liked_tile(36., 6.))
-                            .child(sidebar_text("Lieblingssongs".into(), None)),
+                            .group("liked-row")
+                            .child(div().relative().flex_none().child(liked_tile(36., 6.)).child(self.cover_play(
+                                View::Liked,
+                                "liked-row".into(),
+                                36.,
+                                6.,
+                                cx,
+                            )))
+                            .child(sidebar_text("Lieblingssongs".into(), None, self.name_color(&View::Liked))),
                     ),
             )
             .child(
@@ -156,7 +163,7 @@ impl Root {
                             .child(initial),
                     )
                 })
-                .child(sidebar_text(name, None))
+                .child(sidebar_text(name, None, theme::TEXT))
                 .when_some(self.sleep_short(), |s, left| {
                     s.child(
                         div()
@@ -187,6 +194,9 @@ impl Root {
             }
         };
         let playlist = if let View::Playlist(p) = &view { Some(p.clone()) } else { None };
+        let group = SharedString::from(format!("row-{id}"));
+        let play = self.cover_play(view.clone(), group.clone(), 36., 6., cx);
+        let color = self.name_color(&view);
         let row = sidebar_row(ElementId::Name(id.clone()), name.clone(), same_view(&self.view, &view))
             .on_hover(self.prefetch_on_hover(view.clone(), cx))
             .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
@@ -198,9 +208,15 @@ impl Root {
                     }),
                 )
             })
-            .child(cover(cover_url, name, 36., 6.))
-            .child(sidebar_text(name.clone(), detail));
+            .group(group.clone())
+            .child(div().relative().flex_none().child(cover(cover_url, name, 36., 6.)).child(play))
+            .child(sidebar_text(name.clone(), detail, color));
         Some(row.into_any_element())
+    }
+
+    /// Die Liste, die gerade läuft, trägt die Akzentfarbe.
+    fn name_color(&self, view: &View) -> Rgba {
+        if self.is_source(view) { self.accent } else { theme::TEXT }
     }
 
     /// Ruht die Maus kurz auf einem Eintrag, kommt sein Inhalt schon in den Cache.
@@ -268,11 +284,11 @@ fn sidebar_row(id: ElementId, label: SharedString, active: bool) -> Stateful<Div
         .when(!active, |s| s.hover(|s| s.bg(theme::HOVER)))
 }
 
-fn sidebar_text(name: SharedString, detail: Option<SharedString>) -> impl IntoElement {
+fn sidebar_text(name: SharedString, detail: Option<SharedString>, color: Rgba) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()
-        .child(div().text_size(px(14.)).truncate().child(name))
+        .child(div().text_size(px(14.)).text_color(color).truncate().child(name))
         .when_some(detail.filter(|d| !d.is_empty()), |s, detail| {
             s.child(div().text_size(px(12.)).text_color(theme::FAINT).truncate().child(detail))
         })

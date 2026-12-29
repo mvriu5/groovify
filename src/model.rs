@@ -48,6 +48,21 @@ pub enum View {
     Settings,
 }
 
+impl View {
+    /// Einheitlicher Name der Liste für den Vergleich mit dem, was gerade läuft.
+    pub fn context(&self) -> Option<String> {
+        match self {
+            View::Liked => Some(COLLECTION.into()),
+            View::Playlist(playlist) => Some(format!("spotify:playlist:{}", playlist.id)),
+            View::Album(album) => Some(format!("spotify:album:{}", album.id)),
+            View::Home | View::Search(_) | View::Settings => None,
+        }
+    }
+}
+
+/// Spotify nennt die Lieblingssongs mal mit, mal ohne Benutzer.
+pub const COLLECTION: &str = "spotify:collection";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Repeat {
     #[default]
@@ -212,6 +227,8 @@ pub enum Event {
 
     /// `None`: Es läuft nirgends etwas.
     NowPlaying(Option<Track>),
+    /// Woraus gespielt wird, vergleichbar mit [`View::context`]. `None`: aus keiner Liste.
+    Context(Option<String>),
     Playing { position_ms: u32 },
     Paused { position_ms: u32 },
     Volume(f32),

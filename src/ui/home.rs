@@ -90,6 +90,8 @@ impl Root {
         let count = if inner < 620. { 2 } else if inner < 1100. { 3 } else { 4 };
         let size = ((inner - gap * (count - 1) as f32) / count as f32).floor();
         let tile = |id: ElementId, name: SharedString, art: Div, view: View, cx: &mut Context<Self>| {
+            let group = SharedString::from(format!("tile-{id}"));
+            let play = self.cover_play(view.clone(), group.clone(), 56., 8., cx);
             div()
                 .id(id)
                 .role(Role::Button)
@@ -105,8 +107,9 @@ impl Root {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::ACTIVE))
                 .on_hover(self.prefetch_on_hover(view.clone(), cx))
+                .group(group.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
-                .child(art)
+                .child(div().relative().flex_none().child(art).child(play))
                 .child(
                     div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(name),
                 )
@@ -150,29 +153,7 @@ impl Root {
             .recent_albums
             .iter()
             .take(shown)
-            .enumerate()
-            .map(|(position, (album, index))| {
-                let index = *index;
-                let group = SharedString::from(format!("recent-{position}"));
-                let here = self.playing && self.now.as_ref().is_some_and(|now| now.album_id == album.id);
-                self.album_card("recent", album, size, cx).group(group.clone()).child(
-                    div()
-                        .absolute()
-                        .top(px(size - 46.))
-                        .left(px(size - 46.))
-                        .when(!here, |s| s.invisible().group_hover(group, |s| s.visible()))
-                        .child(self.play_button("play-recent", 38., here, self.accent).shadow_md().on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if here {
-                                    this.play_pause(cx);
-                                } else {
-                                    this.play_list(&this.library.home.recent, Some(index));
-                                }
-                            }),
-                        )),
-                )
-            })
+            .map(|album| self.album_card("recent", album, size, cx))
             .collect();
         div()
             .child(section("Zuletzt gehört", toggle))
@@ -203,12 +184,12 @@ fn top_columns(inner: f32) -> (usize, f32) {
     (count, ((inner + 24.) / count as f32).floor())
 }
 
-/// Alben der zuletzt gehörten Titel ohne Wiederholung, dazu der Platz ihres jüngsten Titels.
-pub(super) fn recent_albums(recent: &[Track]) -> Vec<(Album, usize)> {
-    let mut albums: Vec<(Album, usize)> = Vec::new();
-    for (index, track) in recent.iter().enumerate() {
-        if !track.album_id.is_empty() && albums.iter().all(|(album, _)| album.id != track.album_id) {
-            albums.push((album_of(track), index));
+/// Alben der zuletzt gehörten Titel ohne Wiederholung.
+pub(super) fn recent_albums(recent: &[Track]) -> Vec<Album> {
+    let mut albums: Vec<Album> = Vec::new();
+    for track in recent {
+        if !track.album_id.is_empty() && albums.iter().all(|album| album.id != track.album_id) {
+            albums.push(album_of(track));
         }
     }
     albums
@@ -252,8 +233,8 @@ mod tests {
     fn recent_albums_appear_once() {
         let track = |album: &'static str| Track { album_id: album.into(), ..Default::default() };
         let albums = recent_albums(&[track("a"), track("b"), track("a"), track(""), track("c")]);
-        let seen: Vec<_> = albums.iter().map(|(album, index)| (album.id.as_ref(), *index)).collect();
-        assert_eq!(seen, [("a", 0), ("b", 1), ("c", 4)]);
+        let seen: Vec<_> = albums.iter().map(|album| album.id.as_ref()).collect();
+        assert_eq!(seen, ["a", "b", "c"]);
     }
 
     #[test]

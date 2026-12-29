@@ -14,9 +14,9 @@ use tokio::{
 };
 
 use crate::{
-    api::{ApiError, parse_track},
+    api::{Api, ApiError, parse_track},
     backend::{Account, Events},
-    model::{Command, Device, DeviceKind, Event, Repeat, Settings, Soloist, Track, View},
+    model::{COLLECTION, Command, Device, DeviceKind, Event, Repeat, Settings, Soloist, Track, View},
     soloist::{self, Folder, Message, Service, Update, percent},
 };
 
@@ -92,6 +92,7 @@ async fn finished(poll: &mut Option<Poll>) -> Option<(u64, Result<Value>)> {
 #[derive(Default)]
 struct Shown {
     track: Option<Track>,
+    context: Option<String>,
     /// `None`: Nach einem Titelwechsel noch nicht gemeldet.
     playing: Option<bool>,
     position_ms: u32,
@@ -236,6 +237,21 @@ impl Player {
         self.events.send(Event::NowPlaying(track.clone()));
         if let Some(track) = track.filter(|track| !track.cover.is_empty()) {
             (self.events.accent)(track.cover);
+        }
+    }
+
+    /// Meldungen ohne Kontext zählen nicht: Den verschweigt Spotify auch mal mitten in einer Liste.
+    fn show_reported_context(&mut self, context: Option<String>) {
+        if let Some(context) = context {
+            let liked = context.ends_with(":collection");
+            self.show_context(Some(if liked { COLLECTION.into() } else { context }));
+        }
+    }
+
+    fn show_context(&mut self, context: Option<String>) {
+        if self.shown.context != context {
+            self.shown.context = context.clone();
+            self.events.send(Event::Context(context));
         }
     }
 
@@ -450,10 +466,11 @@ impl Player {
                     self.local("get_state", json!({}));
                 }
             }
-            Message::State { active, playing, track, position, volume, modes } => {
+            Message::State { active, playing, track, context, position, volume, modes } => {
                 self.set_local_active(active).await;
                 if self.follows_local() {
                     self.show_track(track);
+                    self.show_reported_context(context);
                     self.show_playing(playing, position.now());
                     self.show_shuffle(modes.shuffle);
                     self.show_repeat(modes.repeat);
@@ -470,6 +487,7 @@ impl Player {
                     self.show_playing(playing, 0);
                 }
             }
+            Message::Context(context) => self.show_reported_context(context),
             Message::Playing(playing) => {
                 let position = self.shown.position();
                 self.show_playing(playing, position);
@@ -594,6 +612,7 @@ impl Player {
         }
         self.note_device(remote.device);
         self.show_track(remote.track);
+        self.show_reported_context(remote.context);
         if self.shown.playing.is_none() || !held(self.holds.playing) {
             self.show_playing(remote.playing, remote.position_ms);
         }
@@ -804,6 +823,7 @@ impl Player {
                     let id = target.id.clone();
                     self.activate_in_list(&id);
                     self.started(track);
+                    self.show_context(start.view.context());
                     self.set_modes(account, &id, start.shuffle, start.repeat).await;
                     return Ok(());
                 }
@@ -831,13 +851,21 @@ impl Player {
             let mut body = json!({"context_uri": context});
             if let Some(track) = track {
                 body["offset"] = json!({"uri": track});
+            } else if let View::Playlist(playlist) = &start.view
+                && start.shuffle
+                && playlist.total > 0
+            {
+                body["offset"] = json!({"position": rand::random_range(0..playlist.total)});
             }
             match send(body).await {
-                Err(error) if context_refused(&error) && !start.uris.is_empty() => {}
+                Err(error) if context_refused(&error) && (start.view == View::Liked || !start.uris.is_empty()) => {}
                 result => return result.map(drop),
             }
         }
-        let (uris, position) = window(&start.uris, track, start.shuffle);
+        // Aus der Seitenleiste gestartet, sind die Titel noch nicht geladen.
+        let loaded = if start.uris.is_empty() { liked_uris(&account.api).await? } else { Vec::new() };
+        let uris = if start.uris.is_empty() { &loaded } else { &start.uris };
+        let (uris, position) = window(uris, track, start.shuffle);
         send(json!({"uris": uris, "offset": {"position": position}})).await?;
         self.no_collection |= start.view == View::Liked;
         Ok(())
@@ -994,6 +1022,12 @@ fn device_gone(error: &anyhow::Error) -> bool {
     })
 }
 
+async fn liked_uris(api: &Api) -> Result<Vec<String>> {
+    let page = api.call(Method::GET, "/me/tracks", &[("limit", "50")], None).await?;
+    let items = page["items"].as_array().into_iter().flatten();
+    Ok(items.filter_map(|item| parse_track(&item["track"], None)).map(|track| track.uri.to_string()).collect())
+}
+
 fn context_refused(error: &anyhow::Error) -> bool {
     error.downcast_ref::<ApiError>().is_some_and(|e| {
         matches!(e.status, 400 | 403 | 404) && e.reason != "PREMIUM_REQUIRED" && !device_gone(error)
@@ -1028,6 +1062,7 @@ fn explain(error: &anyhow::Error) -> String {
 struct Remote {
     device: Device,
     track: Option<Track>,
+    context: Option<String>,
     playing: bool,
     position_ms: u32,
     shuffle: bool,
@@ -1049,6 +1084,7 @@ fn parse_player(player: &Value) -> Option<Remote> {
     Some(Remote {
         device,
         track: parse_track(&player["item"], None).or_else(|| parse_episode(&player["item"])),
+        context: player["context"]["uri"].as_str().map(Into::into),
         playing: player["is_playing"] == true,
         position_ms: player["progress_ms"].as_u64().unwrap_or(0) as u32,
         shuffle: player["shuffle_state"] == true,

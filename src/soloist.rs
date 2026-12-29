@@ -468,8 +468,9 @@ pub struct Modes {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     Auth { logged_in: bool, active: bool },
-    State { active: bool, playing: bool, track: Option<Track>, position: Position, volume: f32, modes: Modes },
+    State { active: bool, playing: bool, track: Option<Track>, context: Option<String>, position: Position, volume: f32, modes: Modes },
     Track(Option<Track>),
+    Context(Option<String>),
     Playing(bool),
     Volume(f32),
     Active(bool),
@@ -487,11 +488,13 @@ fn parse(text: &str) -> Option<Message> {
             active: value["is_active"] == true,
             playing: is_playing(&value["status"]),
             track: parse_entity(&value["item"]),
+            context: parse_context(&value["context"]),
             position: parse_position(&value["position"]),
             volume: volume()?,
             modes: parse_modes(&value["options"]),
         },
         "track_changed" => Message::Track(parse_entity(&value["item"])),
+        "context_changed" => Message::Context(parse_context(&value["context"])),
         "playback_changed" => Message::Playing(is_playing(&value["status"])),
         "volume_changed" => Message::Volume(volume()?),
         "device_changed" => Message::Active(value["is_active"] == true),
@@ -500,6 +503,10 @@ fn parse(text: &str) -> Option<Message> {
         "error" => Message::Error,
         _ => return None,
     })
+}
+
+fn parse_context(context: &Value) -> Option<String> {
+    context["uri"].as_str().filter(|uri| !uri.is_empty()).map(Into::into)
 }
 
 fn is_playing(status: &Value) -> bool {
@@ -570,7 +577,7 @@ mod tests {
                 "playback": {"duration_ms": 180000}
             }}
         });
-        let Some(Message::State { active, playing, track: Some(track), position, volume, modes }) = parse(&state.to_string())
+        let Some(Message::State { active, playing, track: Some(track), position, volume, modes, .. }) = parse(&state.to_string())
         else {
             panic!("kein Zustand")
         };

@@ -6,7 +6,7 @@ mod fullscreen;
 mod setup;
 
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString, Window,
+    AnyView, AnyWindowHandle, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString, Window,
     div, prelude::*, px, relative, rgb,
 };
 
@@ -18,7 +18,6 @@ use crate::{
 };
 
 const BAR: f32 = 88.;
-const HINT: f32 = 26.;
 
 pub struct State {
     window: AnyWindowHandle,
@@ -248,7 +247,6 @@ impl Root {
             .border_t_1()
             .border_color(theme::LINE)
             .child(bar)
-            .children(self.render_remote_hint(cx))
     }
 
     /// Rechte Seite: Geräte, Lautstärke, Vollbild.
@@ -297,43 +295,6 @@ impl Root {
             )
             .child(volume)
             .child(self.icon_button("fullscreen", "Vollbild", "expand", theme::MUTED, cx, Self::open_fullscreen))
-    }
-
-    /// Schmaler Streifen, solange die Musik woanders läuft.
-    fn render_remote_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let device = self.remote_device()?;
-        let text = format!("{} {}", if self.playing { "Läuft auf" } else { "Verbunden mit" }, device.name);
-        Some(
-            div()
-                .id("remote")
-                .role(Role::Button)
-                .aria_label(SharedString::from(text.clone()))
-                .h(px(HINT))
-                .w_full()
-                .px_6()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .bg(self.accent.alpha(0.13))
-                .hover(|s| s.bg(self.accent.alpha(0.2)))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(self.accent)
-                .on_click(cx.listener(|this, _, _, cx| this.open_device_menu(false, cx)))
-                .child(glyph(devices::icon(device.kind), 14., self.accent))
-                .child(div().min_w_0().truncate().child(text))
-                .into_any_element(),
-        )
-    }
-
-    fn remote_device(&self) -> Option<&Device> {
-        self.player.active_device().filter(|device| !device.local && self.now.is_some())
-    }
-
-    /// Höhe des ganzen Players samt Hinweisstreifen.
-    fn player_height(&self) -> f32 {
-        BAR + 1. + if self.remote_device().is_some() { HINT } else { 0. }
     }
 }
 

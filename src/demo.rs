@@ -206,8 +206,9 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
                 library.cached.clear();
                 send(Event::Notice("Zwischenspeicher geleert.".into()));
             }
-            Command::Play { uris, track, .. } => {
-                queue = library.find(&uris);
+            Command::Play { view, uris, track, .. } => {
+                queue = if uris.is_empty() { contents(&view, &library) } else { library.find(&uris) };
+                send(Event::Context(view.context()));
                 let index = track.and_then(|uri| queue.iter().position(|t| t.uri == uri)).unwrap_or(0);
                 start = (!queue.is_empty()).then_some(index);
             }

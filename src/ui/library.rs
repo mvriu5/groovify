@@ -6,7 +6,7 @@ pub struct State {
     pub home: Home,
     pub home_loaded: bool,
     /// Aus `home.recent` abgeleitet, damit nicht jedes Bild neu gezählt wird.
-    pub recent_albums: Vec<(Album, usize)>,
+    pub recent_albums: Vec<Album>,
     pub all_recent: bool,
     pub home_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,

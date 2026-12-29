@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, StatusCode, header::CONTENT_LENGTH};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -123,7 +123,8 @@ impl Api {
                 self.http.request(method.clone(), format!("{}{path}", self.base)).query(query).bearer_auth(&token);
             let request = match body {
                 Some(body) => request.json(body),
-                None => request.body(""),
+                // Ohne die Angabe lehnt Spotify PUT und POST mit 411 ab.
+                None => request.header(CONTENT_LENGTH, 0),
             };
             let response = request.send().await?;
             match response.status() {
@@ -433,5 +434,31 @@ mod tests {
         assert_eq!((page.items.len(), page.total), (2, 9));
         assert_eq!(parse_page(json!({"items": [1, 2], "next": "x"}), 50).total, 53);
         assert_eq!(parse_page(Value::Null, 0), Page { items: vec![], total: 0 });
+    }
+
+    #[tokio::test]
+    async fn empty_commands_announce_their_length() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = Api::mock(format!("http://{}", listener.local_addr().unwrap()));
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = vec![0; 4096];
+            let length = stream.read(&mut head).await.unwrap();
+            stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.unwrap();
+            String::from_utf8_lossy(&head[..length]).to_lowercase()
+        };
+        let query = [("state", "true")];
+        let (result, head) = tokio::join!(api.call(Method::PUT, "/me/player/shuffle", &query, None), server);
+        result.unwrap();
+        assert!(head.contains("content-length: 0"), "{head}");
+    }
+
+    #[test]
+    fn views_match_reported_contexts() {
+        use crate::model::View;
+        let playlist = Playlist { id: "p".into(), ..Default::default() };
+        assert_eq!(View::Playlist(playlist).context().as_deref(), Some("spotify:playlist:p"));
+        assert_eq!(View::Search("x".into()).context(), None);
     }
 }

@@ -69,7 +69,12 @@ impl Root {
             meta.push(long_duration(self.duration));
         }
         let waiting = !is_search && self.loading && self.skeletons && known.is_none();
-        let here = self.playing && self.now.as_ref().is_some_and(|n| self.tracks.iter().any(|t| t.uri == n.uri));
+        // Aus der Suche gespielt gibt es keine Liste, dort zählt der Titel.
+        let mine = match &self.source {
+            Some(_) => self.is_source(&self.view),
+            None => self.now.as_ref().is_some_and(|n| self.tracks.iter().any(|t| t.uri == n.uri)),
+        };
+        let shuffle = if self.shuffle { self.accent } else { theme::MUTED };
         let playlist = match &self.view {
             View::Playlist(p) if self.playlists.iter().any(|own| own.id == p.id) => Some(p.clone()),
             _ => None,
@@ -124,8 +129,12 @@ impl Root {
                 ))
             })
             .when(!self.tracks.is_empty(), |s| {
-                s.child(self.play_button("play-all", 48., here, self.accent).on_click(cx.listener(
-                    move |this, _, _, cx| if here { this.play_pause(cx) } else { this.play(None, cx) },
+                s.child(
+                    round_button("shuffle-all", "Zufallswiedergabe", "shuffle", 20., shuffle)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx))),
+                )
+                .child(self.play_button("play-all", 48., mine && self.playing, self.accent).on_click(cx.listener(
+                    move |this, _, _, cx| if mine { this.play_pause(cx) } else { this.play(None, cx) },
                 )))
             })
     }
@@ -212,8 +221,23 @@ impl Root {
         size: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let group = SharedString::from(format!("card-{id}"));
+        let playing = self.playing && self.is_source(&view);
+        let target = view.clone();
+        let play = div()
+            .absolute()
+            .top(px(size - 44.))
+            .left(px(size - 44.))
+            .when(!playing, |s| s.invisible().group_hover(group.clone(), |s| s.visible()))
+            .child(self.play_button("play-card", 36., playing, self.accent).shadow_md().on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.play_view(&target, cx);
+                },
+            )));
         div()
             .id(id)
+            .group(group)
             .role(Role::Button)
             .aria_label(name.clone())
             .relative()
@@ -226,6 +250,7 @@ impl Root {
             .child(art)
             .child(div().mt_2().text_size(px(13.)).truncate().child(name.clone()))
             .child(div().text_size(px(12.)).text_color(theme::MUTED).truncate().child(detail))
+            .child(play)
     }
 
     pub(super) fn track_row(

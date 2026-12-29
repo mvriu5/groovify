@@ -104,6 +104,8 @@ pub struct Root {
     liked: bool,
     volume: f32,
     before_mute: f32,
+    /// Liste, aus der gespielt wird, siehe [`View::context`].
+    source: Option<String>,
     /// Stand vor dem Klick auf einen Titel, bis Spotify ihn bestätigt.
     before_play: Option<Option<Track>>,
     /// Wirksamer Akzent: die Wahl aus den Einstellungen, sonst `cover_accent`.
@@ -205,6 +207,7 @@ impl Root {
             before_mute: 0.6,
             accent: rgb(theme::ACCENT),
             cover_accent: rgb(theme::ACCENT),
+            source: None,
             before_play: None,
             drag: None,
             seek_bounds: Default::default(),
@@ -285,8 +288,10 @@ impl Root {
             }
             // Antworten auf Ansichten, die schon wieder verlassen wurden.
             Event::Tracks { .. } | Event::Found { .. } | Event::LoadFailed { .. } => return,
+            Event::Context(context) => self.source = context,
             Event::NowPlaying(None) => {
                 self.now = None;
+                self.source = None;
                 self.pause_at(0);
             }
             Event::NowPlaying(Some(track)) => {
@@ -538,6 +543,53 @@ impl Root {
         } else {
             self.send(if self.playing { Command::Pause } else { Command::Resume });
         }
+    }
+
+    /// Kommt die laufende oder angehaltene Musik aus dieser Liste?
+    fn is_source(&self, view: &View) -> bool {
+        self.now.is_some() && self.source.is_some() && self.source == view.context()
+    }
+
+    /// Spielt eine Liste ab, ohne sie zu öffnen. Läuft sie schon, hält der Klick an.
+    fn play_view(&mut self, view: &View, cx: &mut Context<Self>) {
+        if self.is_source(view) {
+            self.play_pause(cx);
+        } else if same_view(&self.view, view) && !self.tracks.is_empty() {
+            self.play(None, cx);
+        } else {
+            self.send(Command::Play {
+                view: view.clone(),
+                uris: Vec::new(),
+                track: None,
+                shuffle: self.shuffle,
+                repeat: self.repeat,
+            });
+        }
+    }
+
+    /// Knopf auf einem kleinen Bild. Erscheint, wenn die Maus über `group` steht.
+    fn cover_play(&self, view: View, group: SharedString, size: f32, radius: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let playing = self.playing && self.is_source(&view);
+        div()
+            .id("cover-play")
+            .role(Role::Button)
+            .aria_label(if playing { "Pause" } else { "Abspielen" })
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .bg(gpui::black().opacity(0.55))
+            .invisible()
+            .group_hover(group, |s| s.visible())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.play_view(&view, cx);
+            }))
+            .child(glyph(if playing { "pause" } else { "play" }, size * 0.46, theme::TEXT))
     }
 
     fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
