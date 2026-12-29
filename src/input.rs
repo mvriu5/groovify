@@ -18,6 +18,13 @@ actions!(
     [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]
 );
 
+/// Taste zusammen mit Strg oder, auf dem Mac, mit ⌘.
+macro_rules! main {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
 pub fn bind_keys(cx: &mut App) {
     let context = Some("TextInput");
     cx.bind_keys([
@@ -27,10 +34,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("secondary-a", SelectAll, context),
-        KeyBinding::new("secondary-v", Paste, context),
-        KeyBinding::new("secondary-c", Copy, context),
-        KeyBinding::new("secondary-x", Cut, context),
+        KeyBinding::new(main!("a"), SelectAll, context),
+        KeyBinding::new(main!("v"), Paste, context),
+        KeyBinding::new(main!("c"), Copy, context),
+        KeyBinding::new(main!("x"), Cut, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
         KeyBinding::new("enter", Submit, context),
