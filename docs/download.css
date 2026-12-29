@@ -1,0 +1,161 @@
+.downloads {
+  padding-block: clamp(42px, 6vw, 100px) clamp(70px, 10vw, 150px);
+}
+.downloads h1, .downloads h2 {
+  margin: 0;
+  letter-spacing: -.065em;
+  line-height: 1;
+}
+.downloads h1 {
+  text-align: center;
+  font-size: clamp(39px, 8.5vw, 128px);
+}
+.downloads :is(h1, h2) span { color: var(--orange); }
+.dl-lead {
+  margin: 20px auto clamp(35px, 4vw, 60px);
+  text-align: center;
+  font-size: clamp(16px, 1.4vw, 21px);
+  line-height: 1.5;
+  text-wrap: balance;
+}
+.downloads a:not(.btn) {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+}
+.downloads a:not(.btn):hover { text-decoration-thickness: 2px; }
+.dl-options, .dl-setup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 2vw, 32px);
+}
+.dl-sleeve {
+  container-type: inline-size;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--orange);
+  color: #171715;
+  border-radius: 22px;
+  padding: clamp(24px, 3.2vw, 54px);
+}
+.dl-windows {
+  color: #f8f6ef;
+  background: #171715;
+}
+.dl-sleeve h2 {
+  margin-top: 6cqw;
+  font-size: min(12cqw, 74px);
+}
+.dl-sleeve p {
+  font-size: clamp(14px, 4cqw, 19px);
+  margin: 10px 0 11cqw;
+}
+.dl-sleeve .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  padding: 1em 1.5em;
+  background: #171715;
+  color: #f8f6ef;
+  font-size: clamp(14px, 4cqw, 18px);
+}
+.dl-windows .btn { background: #f8f6ef; color: #171715; }
+.dl-sleeve .btn:hover { transform: translateY(-3px); }
+.dl-zip { display: block; width: fit-content; margin-top: 20px; font-size: 15px; }
+.dl-record {
+  position: absolute;
+  z-index: -1;
+  border-radius: 50%;
+  top: 50%;
+  left: 62%;
+  width: 87%;
+  aspect-ratio: 1;
+  box-shadow: -4px 12px 24px #0004, inset 0 0 0 2px #121211;
+  background:
+    radial-gradient(circle, #f8f6ef 1%, #161615 1.2% 1.7%, var(--orange) 1.9% 22%, #171715 22.2% 25%, transparent 25.2% 42%, #111a 42.2% 42.7%, transparent 42.9% 58%, #111a 58.2% 58.8%, transparent 59% 68%, #171715 68.2%),
+    repeating-radial-gradient(circle, #0006 0 1px, #fff1 1px 2px, transparent 2px 3px),
+    repeating-conic-gradient(from 25deg, #090908, #252524 70deg, #676665 94deg, #1d1d1c 120deg, #090908 180deg);
+  transform: translateY(-50%);
+}
+.dl-windows .dl-record {
+  box-shadow: inset 0 0 0 2px #f8f6ef55, -4px 12px 24px #0009;
+  filter: brightness(1.35);
+}
+.dl-sleeve:is(:hover, :focus-within) .dl-record {
+  transform: translate(-5%, -50%) rotate(70deg);
+}
+.dl-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+  color: #54534e;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dl-meta span { flex: 1 1 400px; }
+.dl-setup {
+  padding-top: clamp(68px, 9vw, 130px);
+  scroll-margin-top: 70px;
+}
+.dl-setup h2 { font-size: clamp(38px, 5.25vw, 82px); }
+.dl-setup details { border-top: 1px solid #17171540; }
+.dl-setup details:last-child { border-bottom: 1px solid #17171540; }
+.dl-setup summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+  padding-block: 22px;
+  font-weight: 700;
+  font-size: clamp(18px, 1.8vw, 26px);
+  letter-spacing: -.04em;
+}
+.dl-setup summary::-webkit-details-marker { display: none; }
+.dl-setup summary::after { content: '+'; color: var(--orange); font-size: 1.3em; }
+.dl-setup details[open] summary::after { transform: rotate(45deg); }
+.dl-setup p { line-height: 1.6; margin: 0 0 22px; }
+.dl-uri {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  background: #eae8df;
+  gap: 12px;
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 20px;
+}
+.dl-uri code { font-size: clamp(13px, 1.1vw, 17px); user-select: all; overflow-wrap: anywhere; }
+.dl-uri button {
+  border: none;
+  border-radius: 50px;
+  color: #f8f6ef;
+  background: #171715;
+  padding: 10px 16px;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.dl-uri button:hover { color: #171715; background: var(--orange); }
+@media (max-width: 760px) {
+  .dl-options, .dl-setup { grid-template-columns: minmax(0, 1fr); }
+  .dl-setup { gap: 28px; }
+}
+@media (max-width: 410px) {
+  .dl-record { left: 69%; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dl-record { transition: transform 1.25s cubic-bezier(.15,.82,.22,1); }
+  .dl-setup summary::after { transition: transform .24s; }
+  .dl-sleeve { animation: dl-enter .6s cubic-bezier(.18,.8,.2,1) backwards; }
+  .dl-windows { animation-delay: .1s; }
+  @keyframes dl-enter {
+    from { opacity: 0; transform: translateY(28px); }
+  }
+}

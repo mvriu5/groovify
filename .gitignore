@@ -1,3 +1,6 @@
 /target
 /.cargo
 /dist
+
+/docs/node_modules/
+/docs/dist/

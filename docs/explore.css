@@ -1,0 +1,90 @@
+@property --elapsed { syntax:'<percentage>'; inherits:true; initial-value:50% }
+.gallery {
+  --tone:#ff501c;
+  text-align:center;
+  background:color-mix(in srgb,var(--tone) 34%,var(--paper));
+  transition:background .65s;
+  padding-block:clamp(64px,7vw,110px);
+}
+.gallery p,.night p,.steps p { font-size:clamp(17px,1.4vw,21px); line-height:1.5; margin-top:20px; text-wrap:balance }
+.albums { display:flex; justify-content:center; gap:4%; margin:6% 0 42px }
+.albums button,.enlarge,.gallery form button { background:none; border:0; padding:0; font-weight:bold }
+.albums button { width:25%; font-size:clamp(13px,1.65vw,24px); letter-spacing:-.04em }
+.albums img {
+  display:block;
+  width:100%;
+  aspect-ratio:1;
+  margin-bottom:12%;
+  box-shadow:0 12px 20px -8px #0005;
+  transition:transform .55s cubic-bezier(.15,.8,.25,1.35),box-shadow .45s;
+}
+.albums button:nth-child(odd) { --tilt:-6deg }
+.albums button:last-child { --tilt:6deg }
+.albums button:hover img { transform:rotate(var(--tilt,3deg)) translateY(-4%) }
+.albums [aria-pressed=true] img {
+  transform:rotate(var(--tilt,-3deg)) translateY(-4%) scale(1.09);
+  box-shadow:0 24px 32px -10px #0006;
+}
+.albums [aria-pressed=true] { text-decoration:underline; text-underline-offset:6px }
+.album-actions { display:flex; align-items:center; gap:28px; justify-content:center }
+.album-actions button { font-size:16px; border:none }
+.gallery .album-tip { font-size:14px }
+.gallery dialog {
+  background:radial-gradient(ellipse at center,color-mix(in srgb,var(--tone),black 55%),#100f11 85%);
+  color:white;
+  width:100%; max-width:none; height:100%; max-height:none; border:none;
+}
+.gallery dialog[open] { display:grid; place-content:center; gap:20px; font-size:24px }
+body:has(dialog[open]) { overflow:hidden }
+.gallery dialog img { width:min(80vw,70dvh); box-shadow:0 20px 70px #0006; animation:enter .6s }
+.gallery form button { position:absolute; top:20px; right:22px; font-size:36px; width:52px; height:52px }
+.night {
+  color:var(--paper);
+  background:radial-gradient(ellipse at 26% 110%,#504593 0%,transparent 65%),linear-gradient(#171715,#1b1a31);
+}
+.night .wrap { display:grid; grid-template-columns:1fr 1.15fr; align-items:center; gap:8%; padding-block:clamp(65px,8vw,130px) }
+.night em { color:#c0b5ff; font-family:"Times New Roman",serif; font-weight:400 }
+.night p { max-width:42ch; color:#e7e4f2 }
+.clockface { position:relative; margin:auto; width:82%; aspect-ratio:1; display:grid; place-items:center; container-type:inline-size }
+.clockface svg { position:absolute; inset:0; width:100%; transform:rotate(-90deg); fill:none; stroke:#ffffff24; stroke-width:9; stroke-dasharray:1 1 }
+.clockface .elapsed { stroke:#c0b5ff; mask:conic-gradient(from 90deg,black var(--elapsed,50%),transparent 0); transition:--elapsed .65s }
+.clockface span { font-size:22cqw; letter-spacing:-.075em; font-weight:bold; font-variant-numeric:tabular-nums }
+.durations { display:flex; gap:8px; flex-wrap:wrap; margin:30px 0 16px }
+.durations button { padding:12px 15px; border:1px solid #ffffff63; border-radius:30px; background:transparent; font-size:15px; transition:background .3s,color .3s }
+.durations button:hover { background:#ffffff22 }
+.durations [aria-pressed=true] { color:#181622; background:#c0b5ff }
+.night small { color:#ccc8dd }
+.steps { padding-block:clamp(64px,9vw,140px); border-bottom:1px solid #17171540 }
+.steps ol { padding:0; margin:60px 0 0; list-style:none; display:grid; grid-template-columns:repeat(3,1fr); gap:5%; counter-reset:step }
+.steps li { display:flex; flex-direction:column; align-items:start; counter-increment:step }
+.steps li:before {
+  content:counter(step,decimal-leading-zero);
+  background:var(--orange); border-radius:50%; padding:16px; font:bold 18px monospace;
+}
+.steps h3 { margin:24px 0 0; font-size:clamp(24px,2.4vw,40px); letter-spacing:-.055em }
+.steps p { margin:14px 0 24px; color:#494843 }
+.steps a { font-weight:bold; margin-top:auto; text-decoration:underline; text-underline-offset:5px }
+@media(max-width:800px) {
+  .night .wrap,.steps ol { grid-template-columns:1fr; gap:36px }
+  .clockface { width:min(65%,320px) }
+  .albums { margin:54px 0 35px; gap:3% }
+  .albums button { width:31% }
+  .albums img { margin-bottom:22px }
+  .steps ol { margin-top:36px }
+  .steps li { padding-left:64px; position:relative }
+  .steps li:before { position:absolute; left:0; padding:12px }
+  .steps h3 { margin:6px 0 0 }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .brand:hover img { animation:spin .65s cubic-bezier(.3,.9,.4,1) }
+  .night .clockface:before {
+    content:""; position:absolute; width:28%; aspect-ratio:1; border-radius:50%; top:13%;
+    box-shadow:inset -12px -8px #f4edcc; transform:rotate(30deg) scale(.5);
+    animation:drift 4s ease-in-out infinite alternate;
+  }
+  @keyframes drift { to { translate:0 -8px; rotate:14deg } }
+  @supports (animation-timeline:view()) {
+    .art { animation:float-record linear both; animation-timeline:view(); animation-range:exit 0% exit 100% }
+    @keyframes float-record { to { translate:0 -12%; rotate:7deg } }
+  }
+}
