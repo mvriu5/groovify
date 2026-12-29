@@ -1,0 +1,45 @@
+[package]
+name = "groovify"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight native Spotify player for Windows"
+repository = "https://github.com/mvriu5/groovify"
+publish = false
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+librespot-core = "0.8.0"
+librespot-playback = { version = "0.8.0", features = ["rodio-backend"] }
+librespot-connect = "0.8.0"
+librespot-metadata = "0.8.0"
+librespot-protocol = "0.8.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+futures = "0.3"
+protobuf = "3"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+keyring = { version = "3", features = ["windows-native"] }
+souvlaki = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+unicode-segmentation = "1"
+raw-window-handle = "0.6"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

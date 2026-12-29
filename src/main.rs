@@ -1,0 +1,122 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod api;
+mod auth;
+mod backend;
+mod color;
+mod demo;
+mod input;
+mod model;
+mod player;
+mod theme;
+mod ui;
+
+use std::{borrow::Cow, sync::Arc};
+
+use futures::{FutureExt, channel::mpsc, future::BoxFuture};
+use gpui::{
+    AppContext as _, AssetSource, TaskExt as _, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
+    http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue},
+    px, size,
+};
+
+macro_rules! icons {
+    ($($name:literal),* $(,)?) => {
+        fn icon(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $($name => Some(include_bytes!(concat!("../assets/icons/", $name, ".svg"))),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+icons!(
+    "search", "heart", "heart-filled", "play", "pause", "next", "prev", "shuffle", "repeat",
+    "repeat-one", "volume", "mute", "minimize", "maximize", "close",
+);
+
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(icon(path).map(Cow::Borrowed))
+    }
+
+    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Lädt Cover für GPUI über denselben HTTP-Client wie das Backend.
+struct CoverClient {
+    http: reqwest::Client,
+    runtime: tokio::runtime::Handle,
+}
+
+impl HttpClient for CoverClient {
+    fn user_agent(&self) -> Option<&HeaderValue> {
+        None
+    }
+
+    fn proxy(&self) -> Option<&Url> {
+        None
+    }
+
+    fn send(&self, request: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
+        let http = self.http.clone();
+        // GPUI ruft von eigenen Threads auf, reqwest braucht aber die Tokio-Laufzeit.
+        let task = self.runtime.spawn(async move {
+            let response = http.get(request.uri().to_string()).send().await?;
+            let status = response.status().as_u16();
+            let body = response.bytes().await?;
+            Ok(Response::builder().status(status).body(AsyncBody::from_bytes(body))?)
+        });
+        async move { task.await? }.boxed()
+    }
+}
+
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("Tokio-Laufzeit");
+    let http = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("HTTP-Client");
+
+    let (commands, command_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (event_sender, events) = mpsc::unbounded();
+    if std::env::args().any(|arg| arg == "--demo") {
+        runtime.spawn(demo::run(command_receiver, event_sender));
+    } else {
+        runtime.spawn(backend::run(http.clone(), command_receiver, event_sender));
+    }
+
+    let covers = Arc::new(CoverClient { http, runtime: runtime.handle().clone() });
+    gpui_platform::application().with_assets(Assets).with_http_client(covers).run(move |cx| {
+        input::bind_keys(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(760.)), cx))),
+            window_min_size: Some(size(px(680.), px(480.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Groovify".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, move |window, cx| cx.new(|cx| ui::Root::new(commands, events, window, cx)))
+            .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}
