@@ -455,6 +455,9 @@ impl Root {
         if self.screen != Screen::Main {
             return;
         }
+        if self.player_key(event, window, cx) {
+            return;
+        }
         let typing = self.search.focus_handle(cx).is_focused(window);
         let ctrl = event.keystroke.modifiers.control;
         match event.keystroke.key.as_str() {
@@ -1082,6 +1085,9 @@ impl Render for Root {
             .map(|s| {
                 if self.screen != Screen::Main {
                     return s.child(self.render_login(cx));
+                }
+                if self.fullscreen_covers() {
+                    return s.children(self.render_fullscreen(window, cx));
                 }
                 s.child(
                     div()

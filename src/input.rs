@@ -52,6 +52,8 @@ pub struct TextInput {
     layout: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    /// Zeigt nur Punkte und gibt den Inhalt nicht an die Zwischenablage.
+    masked: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -68,7 +70,13 @@ impl TextInput {
             layout: None,
             bounds: None,
             selecting: false,
+            masked: false,
         }
+    }
+
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
     }
 
     pub fn text(&self) -> &SharedString {
@@ -139,13 +147,16 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.selected.is_empty() && !self.masked {
             let text = self.content[self.selected.clone()].to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         self.copy(&Copy, window, cx);
         if !self.selected.is_empty() {
             self.replace_text_in_range(None, "", window, cx);
@@ -205,10 +216,19 @@ impl TextInput {
     fn index_at(&self, position: Point<Pixels>) -> usize {
         match (&self.bounds, &self.layout) {
             (Some(bounds), Some(line)) if !self.content.is_empty() => {
-                line.closest_index_for_x(position.x - bounds.left())
+                self.from_shown(line.closest_index_for_x(position.x - bounds.left()))
             }
             _ => 0,
         }
+    }
+
+    /// Stelle im angezeigten Text, bei verdeckten Feldern also in den Punkten.
+    fn to_shown(&self, offset: usize) -> usize {
+        if self.masked { masked_offset(&self.content, offset) } else { offset }
+    }
+
+    fn from_shown(&self, offset: usize) -> usize {
+        if self.masked { unmasked_offset(&self.content, offset) } else { offset }
     }
 
     fn previous(&self, offset: usize) -> usize {
@@ -243,6 +263,16 @@ impl TextInput {
     }
 }
 
+const DOT: &str = "•";
+
+fn masked_offset(text: &str, offset: usize) -> usize {
+    text[..offset].graphemes(true).count() * DOT.len()
+}
+
+fn unmasked_offset(text: &str, shown: usize) -> usize {
+    text.grapheme_indices(true).nth(shown / DOT.len()).map_or(text.len(), |(i, _)| i)
+}
+
 fn utf8_offset(text: &str, utf16: usize) -> usize {
     let mut count = 0;
     for (index, ch) in text.char_indices() {
@@ -266,6 +296,9 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
         let range = self.from_utf16(&range);
         actual.replace(self.to_utf16(&range));
         Some(self.content[range].to_string())
@@ -337,8 +370,9 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.layout.as_ref().filter(|line| line.text == self.content)?;
+        let line = self.layout.as_ref().filter(|line| self.masked || line.text == self.content)?;
         let range = self.from_utf16(&range);
+        let range = self.to_shown(range.start)..self.to_shown(range.end);
         Some(Bounds::from_corners(
             point(bounds.left() + line.x_for_index(range.start), bounds.top()),
             point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
@@ -410,7 +444,13 @@ impl Element for TextElement {
         let input = self.0.read(cx);
         let style = window.text_style();
         let empty = input.content.is_empty();
-        let text = if empty { input.placeholder.clone() } else { input.content.clone() };
+        let text = if empty {
+            input.placeholder.clone()
+        } else if input.masked {
+            DOT.repeat(input.content.graphemes(true).count()).into()
+        } else {
+            input.content.clone()
+        };
         let run = |len, underline| TextRun {
             len,
             font: style.font(),
@@ -420,7 +460,7 @@ impl Element for TextElement {
             strikethrough: None,
         };
         let underline = UnderlineStyle { color: None, thickness: px(1.), wavy: false };
-        let runs: Vec<_> = match input.marked.as_ref().filter(|_| !empty) {
+        let runs: Vec<_> = match input.marked.as_ref().filter(|_| !empty && !input.masked) {
             Some(marked) => vec![
                 run(marked.start, None),
                 run(marked.len(), Some(underline)),
@@ -432,7 +472,7 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(text, font_size, &runs, None);
 
-        let x = |index| bounds.left() + if empty { px(0.) } else { line.x_for_index(index) };
+        let x = |index| bounds.left() + if empty { px(0.) } else { line.x_for_index(input.to_shown(index)) };
         let is_cursor = input.selected.is_empty();
         let marker = if is_cursor {
             let origin = point(x(input.cursor()), bounds.top() + px(2.));
@@ -509,6 +549,14 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_offsets_of_masked_text() {
+        let text = "aä🎧b";
+        assert_eq!(masked_offset(text, 3), 2 * DOT.len());
+        assert_eq!(unmasked_offset(text, 2 * DOT.len()), 3);
+        assert_eq!(unmasked_offset(text, masked_offset(text, text.len())), text.len());
+    }
 
     #[test]
     fn converts_offsets_around_umlauts_and_emoji() {
