@@ -43,7 +43,7 @@ To play through Groovify itself, set it up once:
 
 1. Create a key at [developer.spotify.com/dashboard/soloist](https://developer.spotify.com/dashboard/soloist).
 2. In Groovify, open the settings, paste the key under **Dieser PC** (**Dieser Mac** on macOS) and select **Einrichten**. Groovify downloads Soloist from Spotify.
-3. Open the Spotify app on your phone or PC and choose **Groovify** as the device.
+3. Open the Spotify app on the same computer and choose **Groovify** as the device.
 
 ### Where your data is stored
 

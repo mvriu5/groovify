@@ -106,7 +106,7 @@ impl Root {
     fn soloist_pairing(&self, name: &SharedString) -> AnyElement {
         card()
             .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Fast fertig. Das ist nur einmal nötig:"))
-            .child(step("1", text("Öffne die Spotify-App auf deinem Handy oder PC.")))
+            .child(step("1", text(format!("Öffne die Spotify-App auf diesem {}.", platform::COMPUTER))))
             .child(step(
                 "2",
                 div()

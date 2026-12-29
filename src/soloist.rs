@@ -4,7 +4,10 @@ use std::{
     convert::Infallible,
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,7 +22,7 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::tungstenite::Message as Frame;
-use crate::platform::{SOLOIST_DOWNLOAD, SOLOIST_EXE, contain, prepare, unpack};
+use crate::platform::{Announcement, Job, SOLOIST_DOWNLOAD, SOLOIST_EXE, contain, prepare, unpack};
 use crate::model::{Normalization, Repeat, Soloist, Track, cover_at};
 
 /// Unter diesem Namen erscheint das Gerät in Spotify.
@@ -103,7 +106,7 @@ impl Service {
     pub fn start(folder: Folder, key: Option<String>, volume: f32, normalization: Normalization) -> Self {
         let (sender, updates) = unbounded_channel();
         let (commands, command_receiver) = unbounded_channel();
-        let options = Options { folder, volume, normalization };
+        let options = Options { folder, volume, normalization, pairing: false.into() };
         let task = tokio::spawn(async move {
             if let Err(error) = options.supervise(key, &sender, command_receiver).await {
                 let _ = sender.send(Update::State(Soloist::Failed(error.to_string().into())));
@@ -136,6 +139,8 @@ struct Options {
     folder: Folder,
     volume: f32,
     normalization: Normalization,
+    /// Wartet Soloist gerade auf die Kopplung?
+    pairing: AtomicBool,
 }
 
 impl Options {
@@ -204,6 +209,7 @@ impl Options {
         let status = tokio::select! {
             status = child.wait() => status?,
             never = self.talk(updates, commands) => match never {},
+            never = self.announce(&job) => match never {},
         };
         // Beendet auch den Hilfsprozess, der sonst die Ausgabe offen hält.
         drop(job);
@@ -214,9 +220,24 @@ impl Options {
         Ok((status.code(), error))
     }
 
+    /// Meldet Soloist im Netzwerk an, solange er auf die Kopplung wartet.
+    async fn announce(&self, job: &Job) -> Infallible {
+        self.pairing.store(false, Ordering::Relaxed);
+        let mut announcement = None;
+        loop {
+            if !self.pairing.load(Ordering::Relaxed) {
+                announcement = None;
+            } else if announcement.is_none() {
+                announcement = Announcement::start(job, &self.folder.device_id().unwrap_or_default());
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+    }
+
     /// Hält die WebSocket-Verbindung, solange das Programm läuft.
     async fn talk(&self, updates: &UnboundedSender<Update>, commands: &mut UnboundedReceiver<Value>) -> Infallible {
         let state = |state| {
+            self.pairing.store(matches!(state, Soloist::NeedsPairing { .. }), Ordering::Relaxed);
             let _ = updates.send(Update::State(state));
         };
         let pairing = || Soloist::NeedsPairing { name: NAME.into() };
@@ -571,7 +592,7 @@ mod tests {
         std::fs::write(folder.data().join("ws.port"), server.local_addr().unwrap().port().to_string()).unwrap();
         let (sender, mut updates) = unbounded_channel();
         let (commands, mut receiver) = unbounded_channel();
-        let options = Options { folder: folder.clone(), volume: 0.5, normalization: Normalization::Off };
+        let options = Options { folder: folder.clone(), volume: 0.5, normalization: Normalization::Off, pairing: false.into() };
         let client = tokio::spawn(async move { match options.talk(&sender, &mut receiver).await {} });
 
         let (stream, _) = server.accept().await.unwrap();
@@ -593,6 +614,28 @@ mod tests {
         assert!(matches!(updates.recv().await, Some(Update::State(Soloist::Working(_)))));
         client.abort();
         folder.remove().await.unwrap();
+    }
+
+    /// Sucht wie die Spotify-App und fragt das gefundene Gerät nach seinem Namen.
+    #[cfg(windows)]
+    async fn find_in_network(id: &str) {
+        let daemon = mdns_sd::ServiceDaemon::new().unwrap();
+        let found = daemon.browse("_spotify-connect._tcp.local.").unwrap();
+        let id: String = id.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+        let search = async {
+            loop {
+                if let mdns_sd::ServiceEvent::ServiceResolved(service) = found.recv_async().await.unwrap()
+                    && service.get_fullname().contains(&id)
+                {
+                    return service.get_port();
+                }
+            }
+        };
+        let port = timeout(Duration::from_secs(10), search).await.expect("Soloist im Netzwerk");
+        let url = format!("http://127.0.0.1:{port}/zc?action=getInfo");
+        let info: Value = reqwest::get(url).await.unwrap().json().await.unwrap();
+        assert_eq!(info["remoteName"], NAME);
+        let _ = daemon.shutdown();
     }
 
     #[cfg(windows)]
@@ -640,6 +683,8 @@ mod tests {
         assert_eq!(seen.last(), Some(&Soloist::NeedsPairing { name: NAME.into() }));
         assert!(seen.contains(&Soloist::Working("Lädt Soloist herunter … 100 %".into())));
         assert!(folder.has_key() && folder.device_id().is_some());
+        #[cfg(windows)]
+        find_in_network(&folder.device_id().unwrap()).await;
         let version = program(&folder).arg("--version").output().await.unwrap();
         println!("{}", String::from_utf8_lossy(&version.stdout));
         assert!(version.status.success());
