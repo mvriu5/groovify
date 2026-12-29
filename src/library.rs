@@ -877,7 +877,7 @@ pub mod tests {
     fn session(server: &Server, temp: &Temp) -> (Arc<Session>, UnboundedReceiver<Event>) {
         let (sender, events) = futures::channel::mpsc::unbounded();
         let http = reqwest::Client::new();
-        let out = Events::new(sender, http.clone(), Arc::new(Covers::new(http, None)));
+        let out = Events::new(sender, Arc::new(Covers::new(http, None)));
         let account = Arc::new(Account { api: Api::mock(server.url.clone()), me: "me".into() });
         (Session::new(account, out, Store::new(Some(temp.0.clone()))), events)
     }

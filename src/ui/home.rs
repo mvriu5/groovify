@@ -10,7 +10,9 @@ impl Root {
     pub(super) fn play_home(&mut self, top: Option<usize>, cx: &mut Context<Self>) {
         let home = &self.library.home;
         let list = if top.is_some() || home.recent.is_empty() { &home.top } else { &home.recent };
+        let chosen = top.and_then(|index| list.get(index).cloned());
         self.play_list(list, top);
+        self.expect(chosen);
         cx.notify();
     }
 

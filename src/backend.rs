@@ -28,13 +28,12 @@ use crate::{
 #[derive(Clone)]
 pub struct Events {
     sender: UnboundedSender<Event>,
-    pub http: reqwest::Client,
     covers: Arc<Covers>,
 }
 
 impl Events {
-    pub fn new(sender: UnboundedSender<Event>, http: reqwest::Client, covers: Arc<Covers>) -> Self {
-        Self { sender, http, covers }
+    pub fn new(sender: UnboundedSender<Event>, covers: Arc<Covers>) -> Self {
+        Self { sender, covers }
     }
 
     pub fn send(&self, event: Event) {
@@ -117,7 +116,7 @@ pub async fn run(
     sender: UnboundedSender<Event>,
 ) {
     let mut config = Config::load();
-    let events = Events::new(sender, http.clone(), covers);
+    let events = Events::new(sender, covers);
     events.send(Event::Settings(config.settings.clone()));
     events.send(Event::Volume(config.volume));
     let (settings, settings_seen) = watch::channel(config.settings.clone());
@@ -365,7 +364,7 @@ mod tests {
         .await;
         let (sender, mut events) = futures::channel::mpsc::unbounded();
         let http = reqwest::Client::new();
-        let events_out = Events::new(sender, http.clone(), Arc::new(Covers::new(http, None)));
+        let events_out = Events::new(sender, Arc::new(Covers::new(http, None)));
         let (backend, account) = Backend::new(events_out, Some(temp.0.clone()));
         backend.clone().connect(Api::mock(online.url.clone()), "c".into(), true).await;
         let seen = drain(&mut events);

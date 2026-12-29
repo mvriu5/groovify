@@ -133,7 +133,7 @@ pub struct Home {
     pub top: Vec<Track>,
 }
 
-#[derive(Debug)]
+/// Bewusst ohne `Debug`: enthält beim Einrichten den Soloist-Schlüssel.
 pub enum Command {
     Login { client_id: String },
     CancelLogin,

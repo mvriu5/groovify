@@ -15,13 +15,14 @@ const SWATCHES: [(&str, u32); 8] = [
     ("Gelb", 0xe5d07c),
 ];
 
-const SHORTCUTS: [(&str, &[&str]); 7] = [
+const SHORTCUTS: [(&str, &[&str]); 8] = [
     ("Abspielen oder anhalten", &["Leertaste"]),
     ("Nächster Titel", &["Strg", "→"]),
     ("Vorheriger Titel", &["Strg", "←"]),
     ("Lauter", &["Strg", "↑"]),
     ("Leiser", &["Strg", "↓"]),
     ("Suchen", &["Strg", "K"]),
+    ("Vollbild", &["F11"]),
     ("Suche leeren, Dialog schließen", &["Esc"]),
 ];
 

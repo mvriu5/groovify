@@ -2,7 +2,7 @@
 
 # Groovify
 
-Groovify is a native Spotify player for Windows, written in Rust with [GPUI](https://gpui.rs). It has your liked songs, playlists, albums, search and a player. There is no home feed, no podcasts and no browser engine.
+Groovify is a native Spotify player for Windows, written in Rust with [GPUI](https://gpui.rs). It has a home page, your liked songs, playlists, albums, search and a player that also controls your phone and speakers. There are no podcasts and no browser engine.
 
 [Quick start](#quick-start) · [Sign in](#sign-in) · [Shortcuts](#shortcuts) · [How it works](#how-it-works) · [Limitations](#limitations)
 
@@ -28,15 +28,25 @@ cargo run --release -- --demo
 
 ## Sign in
 
-Playback needs **Spotify Premium**. You also need the Client ID of your own Spotify app:
+You need **Spotify Premium** and the Client ID of your own Spotify app:
 
 1. Open the [Spotify dashboard](https://developer.spotify.com/dashboard) and create an app with **Web API** enabled.
 2. Add `http://127.0.0.1:8989/login` as a redirect URI.
-3. Paste the Client ID into Groovify and select **Verbinden**.
+3. Paste the Client ID into Groovify, select **Verbinden** and approve the access in your browser.
 
-Your browser asks for two approvals in a row. The first gives your app access to your library. The second lets [librespot](https://github.com/librespot-org/librespot) play music on this computer.
+You can now browse your library and control Spotify on any other device.
 
-Sign-in tokens are kept in Windows Credential Manager. The Client ID, a device ID and the volume are stored in `~/.groovify/config.json`.
+### Play music on this PC
+
+Groovify plays through [Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own playback service. Set it up once:
+
+1. Create a key at [developer.spotify.com/dashboard/soloist](https://developer.spotify.com/dashboard/soloist).
+2. In Groovify, open the settings, paste the key under **Dieser PC** and select **Einrichten**. Groovify downloads Soloist from Spotify.
+3. Open the Spotify app on your phone or PC and choose **Groovify** as the device.
+
+### Where your data is stored
+
+The Spotify sign-in is kept in Windows Credential Manager. Everything else is in `~/.groovify`: settings, a cache of your lists and covers, and Soloist with its key.
 
 ## Shortcuts
 
@@ -46,29 +56,30 @@ Sign-in tokens are kept in Windows Credential Manager. The Client ID, a device I
 | Ctrl + K or Ctrl + F | Search |
 | Ctrl + ← / → | Previous or next song |
 | Ctrl + ↑ / ↓ | Volume up or down |
-| Esc | Leave the search field |
+| F11 or F | Show the cover in full screen |
+| Esc | Clear the search, close a menu or leave full screen |
 
-Media keys and the Windows media overlay are supported. Double-click a song to play it.
+Media keys and the Windows media overlay are supported. Double-click a song to play it, right-click it for more.
 
 ## How it works
 
 | File | Purpose |
 | --- | --- |
-| [ui.rs](src/ui.rs), [input.rs](src/input.rs), [theme.rs](src/theme.rs) | Interface |
-| [backend.rs](src/backend.rs) | Connects the interface, the Web API and playback |
+| [ui.rs](src/ui.rs), [ui/](src/ui) | Interface |
+| [backend.rs](src/backend.rs) | Connects the interface, the library and playback |
+| [library.rs](src/library.rs), [cache.rs](src/cache.rs) | Loads lists and searches, keeps them on disk |
 | [api.rs](src/api.rs), [auth.rs](src/auth.rs) | Spotify Web API and OAuth with PKCE |
-| [player.rs](src/player.rs) | Playback and Spotify Connect through librespot |
-| [color.rs](src/color.rs) | Accent color from the album cover |
+| [playback.rs](src/playback.rs), [soloist.rs](src/soloist.rs) | Controls Spotify devices and Soloist |
 | [demo.rs](src/demo.rs) | Made-up data for `--demo` |
 
-Spotify's Web API no longer returns the songs of playlists you don't own, so Groovify loads those through librespot.
+Lists open from the cache first and are then compared with Spotify. An unchanged playlist needs no request at all.
 
-Run the tests with `cargo test`. `Cargo.lock` pins `vergen` to 9.0.6 because librespot 0.8 does not build with newer versions. If `cargo update` breaks the build, run `cargo update -p vergen --precise 9.0.6`.
+Run the tests with `cargo test`.
 
 ## Limitations
 
 - The interface is in German.
-- Playlists are read-only. You can add the current song to your liked songs or remove it.
-- There is no queue view, no lyrics and no device picker. Groovify appears as a Spotify Connect device, so you can control it from your phone.
+- There is no queue view and no lyrics.
+- Each Soloist version runs for 90 days. Groovify downloads a new one when it expires.
 
-Groovify is an independent project and is not affiliated with Spotify. It relies on librespot, an unofficial client, so use it at your own risk.
+Groovify is an independent project and is not affiliated with Spotify. Soloist is not part of this repository and is subject to the Spotify terms.

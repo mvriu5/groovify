@@ -104,6 +104,8 @@ pub struct Root {
     liked: bool,
     volume: f32,
     before_mute: f32,
+    /// Stand vor dem Klick auf einen Titel, bis Spotify ihn bestätigt.
+    before_play: Option<Option<Track>>,
     /// Wirksamer Akzent: die Wahl aus den Einstellungen, sonst `cover_accent`.
     accent: Rgba,
     cover_accent: Rgba,
@@ -203,6 +205,7 @@ impl Root {
             before_mute: 0.6,
             accent: rgb(theme::ACCENT),
             cover_accent: rgb(theme::ACCENT),
+            before_play: None,
             drag: None,
             seek_bounds: Default::default(),
             volume_bounds: Default::default(),
@@ -219,6 +222,15 @@ impl Root {
     }
 
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
+        match &event {
+            Event::NowPlaying(_) | Event::Playing { .. } => self.before_play = None,
+            Event::NeedsDevice | Event::Notice(_) => {
+                if let Some(before) = self.before_play.take() {
+                    self.now = before;
+                }
+            }
+            _ => {}
+        }
         self.library_event(&event, cx);
         self.player_event(&event, cx);
         match event {
@@ -487,9 +499,21 @@ impl Root {
     fn play(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         match self.view {
             View::Home => self.play_home(None, cx),
-            _ => self.play_list(&self.tracks, index),
+            _ => {
+                self.play_list(&self.tracks, index);
+                self.expect(index.and_then(|index| self.tracks.get(index).cloned()));
+            }
         }
         cx.notify();
+    }
+
+    /// Zeigt den gewählten Titel sofort, nicht erst nach der Antwort von Spotify.
+    fn expect(&mut self, track: Option<Track>) {
+        let Some(track) = track.filter(|track| self.now.as_ref().is_none_or(|now| now.uri != track.uri)) else { return };
+        let before = self.now.replace(track);
+        self.before_play.get_or_insert(before);
+        self.liked = false;
+        self.pause_at(0);
     }
 
     fn play_list(&self, tracks: &[Track], index: Option<usize>) {
@@ -588,6 +612,9 @@ impl Root {
             Some(true) => return cx.stop_propagation(),
             Some(false) => return,
             None => {}
+        }
+        if self.player_key(event, window, cx) {
+            return;
         }
         match event.keystroke.key.as_str() {
             "k" | "f" if ctrl => {
@@ -849,6 +876,9 @@ impl Render for Root {
             .map(|s| {
                 if self.screen != Screen::Main {
                     return s.child(self.render_login(cx));
+                }
+                if self.fullscreen_covers() {
+                    return s.children(self.render_fullscreen(window, cx));
                 }
                 s.child(
                     div()
