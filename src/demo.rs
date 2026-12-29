@@ -3,7 +3,7 @@
 use futures::channel::mpsc::UnboundedSender;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::model::{Album, Command, Event, Playlist, Track, View};
+use crate::model::{Album, Command, Device, DeviceKind, Event, Home, Playlist, Settings, Soloist, Track, View};
 
 const TITLES: [(&str, &str, &str); 12] = [
     ("Nachtfahrt", "Lena Vogt", "Kilometer Null"),
@@ -60,11 +60,17 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
     };
     let names = ["Autobahn bei Nacht", "Küche", "Deep Focus", "Sommer 2026", "Laufen", "Vinyl Digital",
         "Regentage", "Bass & Beton", "Sonntag", "Neu entdeckt", "Roadtrip", "Akustisch", "Party", "Einschlafen"];
-    send(Event::LoggedIn);
-    send(Event::PlayerReady(true));
+    send(Event::Settings(Settings::default()));
+    send(Event::LoggedIn { name: "Mira".into() });
+    send(Event::Soloist(Soloist::Ready));
+    let mut devices = vec![
+        Device { id: "pc".into(), name: "Groovify".into(), active: true, local: true, volume: Some(0.6), ..Default::default() },
+        Device { id: "handy".into(), name: "Miras iPhone".into(), kind: DeviceKind::Phone, volume: None, ..Default::default() },
+        Device { id: "kueche".into(), name: "Küche".into(), kind: DeviceKind::Speaker, volume: Some(0.35), ..Default::default() },
+    ];
+    send(Event::Devices(devices.clone()));
     send(Event::Volume(0.6));
-    send(Event::Playlists(
-        names
+    let mut playlists: Vec<Playlist> = names
             .iter()
             .enumerate()
             .map(|(i, name)| Playlist {
@@ -72,10 +78,12 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
                 name: name.to_string().into(),
                 owner: if i % 3 == 0 { "Du" } else { "Mira" }.into(),
                 own: i % 3 == 0,
+                snapshot: "1".into(),
+                total: 24,
                 ..Default::default()
             })
-            .collect(),
-    ));
+            .collect();
+    send(Event::Playlists(playlists.clone()));
     send(Event::Albums(albums()));
 
     let (mut queue, mut current, mut playing, mut position) = (tracks(307, "liked"), 0usize, false, 0u32);
@@ -85,17 +93,24 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
         let mut start = None;
         match command {
             Command::Open { ticket, view } => {
+                if view == View::Home {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    send(Event::Home(Home { recent: tracks(12, "recent"), top: tracks(10, "top") }));
+                    continue;
+                }
                 let (count, prefix) = match &view {
+                    View::Home | View::Settings => continue,
                     View::Liked => (307, "liked".to_string()),
                     View::Playlist(p) => (24 + p.name.len(), p.name.to_string()),
                     View::Album(a) => (9, a.name.to_string()),
                     View::Search(q) => (30, q.to_string()),
                 };
                 if let View::Search(_) = view {
-                    send(Event::FoundAlbums { ticket, albums: albums() });
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    send(Event::Found { ticket, albums: albums(), playlists: playlists[..4].to_vec() });
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                send(Event::Tracks { ticket, tracks: tracks(count, &prefix), done: true });
+                send(Event::Tracks { ticket, start: 0, tracks: tracks(count, &prefix), total: Some(count), done: true });
             }
             Command::Play { uris, track, .. } => {
                 let prefix = track.as_deref().or(uris.first().map(String::as_str)).unwrap_or("demo:liked:0");
@@ -106,10 +121,10 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
             }
             Command::Next => start = Some((current + 1) % queue.len()),
             Command::Previous => start = Some(current.saturating_sub(1)),
-            Command::PlayPause { .. } => {
+            Command::Resume | Command::Pause => {
                 position += elapsed;
                 started = std::time::Instant::now();
-                playing = !playing;
+                playing = matches!(command, Command::Resume);
                 send(if playing { Event::Playing { position_ms: position } } else { Event::Paused { position_ms: position } });
             }
             Command::Seek(to) => {
@@ -120,13 +135,46 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
             Command::Shuffle(on) => send(Event::Shuffle(on)),
             Command::Repeat(repeat) => send(Event::Repeat(repeat)),
             Command::CheckLiked(uri) => send(Event::Liked { liked: uri.contains("liked"), uri }),
+            Command::CreatePlaylist { name, uris } => {
+                let playlist = Playlist {
+                    id: format!("neu-{}", playlists.len()).into(),
+                    name: name.into(),
+                    owner: "Du".into(),
+                    own: true,
+                    total: uris.len() as u32,
+                    ..Default::default()
+                };
+                playlists.insert(0, playlist.clone());
+                send(Event::Playlists(playlists.clone()));
+                send(Event::PlaylistCreated(playlist));
+            }
+            Command::RenamePlaylist { id, name } => {
+                for playlist in playlists.iter_mut().filter(|p| p.id == id) {
+                    playlist.name = name.clone().into();
+                }
+                send(Event::Playlists(playlists.clone()));
+            }
+            Command::DeletePlaylist { id } => {
+                playlists.retain(|p| p.id != id);
+                send(Event::Playlists(playlists.clone()));
+            }
+            Command::AddToPlaylist { .. } => send(Event::Notice("Zur Playlist hinzugefügt.".into())),
+            Command::AddToQueue(_) => send(Event::Notice("Kommt als Nächstes.".into())),
+            Command::RefreshDevices => send(Event::Devices(devices.clone())),
+            Command::Transfer { device } => {
+                for entry in &mut devices {
+                    entry.active = entry.id == device;
+                }
+                send(Event::Devices(devices.clone()));
+            }
             _ => {}
         }
         if let Some(index) = start {
             (current, position, playing, started) = (index, 0, true, std::time::Instant::now());
             let track = queue[index].clone();
-            send(Event::Accent { cover: track.cover.clone(), rgb: COLORS[index % COLORS.len()] });
-            send(Event::NowPlaying(track));
+            let color = |i: usize| COLORS[(index + i) % COLORS.len()];
+            send(Event::Accent { cover: track.cover.clone(), rgb: color(0), palette: vec![color(0), color(1), color(2)] });
+            send(Event::NowPlaying(Some(track)));
             send(Event::Playing { position_ms: 0 });
         }
     }

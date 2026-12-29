@@ -12,6 +12,26 @@ use crate::{
     model::{Album, Playlist, Track},
 };
 
+/// Ablehnung durch Spotify.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: u16,
+    /// Maschinenlesbar, zum Beispiel `NO_ACTIVE_DEVICE`. Oft leer.
+    pub reason: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.status {
+            403 => f.write_str("Spotify erlaubt diesen Zugriff nicht (403)."),
+            status => write!(f, "Spotify antwortet mit Fehler {status}."),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 pub struct Api {
     http: reqwest::Client,
     token: Mutex<Token>,
@@ -22,21 +42,20 @@ impl Api {
         Self { http, token: Mutex::new(token) }
     }
 
-    async fn request(&self, method: Method, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+    /// Ein Aufruf mit Wiederholung bei abgelaufenem Token und kurzer Bremse.
+    /// Fehler von Spotify kommen als [`ApiError`], prüfbar mit `error.downcast_ref()`.
+    pub async fn call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Value> {
         for attempt in 0..3 {
             let token = self.token.lock().await.get().await?;
-            let response = self
-                .http
-                .request(method.clone(), format!("https://api.spotify.com/v1{path}"))
-                .query(query)
-                .bearer_auth(token)
-                .body("")
-                .send()
-                .await?;
+            let request =
+                self.http.request(method.clone(), format!("https://api.spotify.com/v1{path}")).query(query).bearer_auth(token);
+            let request = match body {
+                Some(body) => request.json(body),
+                None => request.body(""),
+            };
+            let response = request.send().await?;
             match response.status() {
-                StatusCode::UNAUTHORIZED if attempt == 0 => {
-                    self.token.lock().await.invalidate();
-                }
+                StatusCode::UNAUTHORIZED if attempt == 0 => self.token.lock().await.invalidate(),
                 StatusCode::TOO_MANY_REQUESTS => {
                     let wait = response
                         .headers()
@@ -52,20 +71,28 @@ impl Api {
                     let body = response.bytes().await?;
                     return Ok(serde_json::from_slice(&body).unwrap_or(Value::Null));
                 }
-                StatusCode::FORBIDDEN => bail!("Spotify erlaubt diesen Zugriff nicht (403)."),
-                status => bail!("Spotify antwortet mit Fehler {}.", status.as_u16()),
+                status => {
+                    let body: Value = response.json().await.unwrap_or_default();
+                    return Err(ApiError {
+                        status: status.as_u16(),
+                        reason: text(&body["error"]["reason"]).into(),
+                        message: text(&body["error"]["message"]).into(),
+                    }
+                    .into());
+                }
             }
         }
         bail!("Spotify antwortet nicht.")
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
-        self.request(Method::GET, path, query).await
+        self.call(Method::GET, path, query, None).await
     }
 
-    /// Liefert die Benutzer-ID.
-    pub async fn me(&self) -> Result<String> {
-        Ok(text(&self.get("/me", &[]).await?["id"]).to_string())
+    /// Benutzer-ID und Anzeigename.
+    pub async fn me(&self) -> Result<(String, String)> {
+        let me = self.get("/me", &[]).await?;
+        Ok((text(&me["id"]).to_string(), text(&me["display_name"]).to_string()))
     }
 
     /// Eine Seite einer Liste. Gibt zusätzlich zurück, ob weitere folgen.
@@ -148,7 +175,7 @@ impl Api {
 
     pub async fn set_liked(&self, uri: &str, liked: bool) -> Result<()> {
         let method = if liked { Method::PUT } else { Method::DELETE };
-        self.request(method, "/me/library", &[("uris", uri)]).await?;
+        self.call(method, "/me/library", &[("uris", uri)], None).await?;
         Ok(())
     }
 }
@@ -172,7 +199,7 @@ fn cover(value: &Value, size: u64) -> String {
     fitting.or(images.first()).map(|i| text(&i["url"]).to_string()).unwrap_or_default()
 }
 
-fn parse_track(track: &Value, album: Option<&Album>) -> Option<Track> {
+pub fn parse_track(track: &Value, album: Option<&Album>) -> Option<Track> {
     if text(&track["type"]) != "track" || track["is_local"] == true {
         return None;
     }
@@ -211,6 +238,8 @@ fn parse_playlist(playlist: &Value, me: &str) -> Playlist {
         name: text(&playlist["name"]).to_string().into(),
         owner: text(&owner["display_name"]).to_string().into(),
         own: text(&owner["id"]) == me,
+        snapshot: text(&playlist["snapshot_id"]).to_string().into(),
+        total: playlist["items"]["total"].as_u64().or(playlist["tracks"]["total"].as_u64()).unwrap_or(0) as u32,
         cover: cover(playlist, 60).into(),
         cover_large: cover(playlist, 200).into(),
     }

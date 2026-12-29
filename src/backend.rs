@@ -12,23 +12,23 @@ use anyhow::{Context as _, Result};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::SharedString;
 use serde::{Deserialize, Serialize};
-use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle};
+use tokio::{
+    sync::{mpsc::UnboundedReceiver, watch},
+    task::JoinHandle,
+};
 
 use crate::{
     api::Api,
-    auth::{self, PLAYER_CLIENT_ID, Slot, Token},
+    auth::{self, Token},
     color,
-    model::{Command, Event, View},
-    player::{Load, Playback},
+    model::{Command, Event, Settings, View},
+    playback,
 };
-
-/// So viele Titel fremder Playlists werden pro Anfrage beschrieben.
-const DESCRIBE_BATCH: usize = 100;
 
 #[derive(Clone)]
 pub struct Events {
     sender: UnboundedSender<Event>,
-    http: reqwest::Client,
+    pub http: reqwest::Client,
 }
 
 impl Events {
@@ -44,8 +44,8 @@ impl Events {
                 let bytes = this.http.get(cover.as_ref()).send().await.ok()?.bytes().await.ok()?;
                 color::from_cover(&bytes)
             };
-            if let Some(rgb) = load.await {
-                this.send(Event::Accent { cover, rgb });
+            if let Some((rgb, palette)) = load.await {
+                this.send(Event::Accent { cover, rgb, palette });
             }
         });
     }
@@ -55,18 +55,13 @@ impl Events {
 #[serde(default)]
 struct Config {
     client_id: String,
-    device_id: String,
     volume: f32,
+    settings: Settings,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let id: [u8; 20] = rand::random();
-        Self {
-            client_id: String::new(),
-            device_id: id.iter().map(|b| format!("{b:02x}")).collect(),
-            volume: 0.6,
-        }
+        Self { client_id: String::new(), volume: 0.6, settings: Settings::default() }
     }
 }
 
@@ -89,60 +84,58 @@ impl Config {
     }
 }
 
-struct Account {
-    api: Api,
-    me: String,
+pub struct Account {
+    pub api: Api,
+    pub me: String,
 }
 
 struct Backend {
     events: Events,
-    playback: Playback,
     account: RwLock<Option<Arc<Account>>>,
     /// Zuletzt geöffnete Ansicht. Ältere Ladevorgänge brechen damit von selbst ab.
     ticket: AtomicU64,
 }
 
-pub async fn run(
-    http: reqwest::Client,
-    mut commands: UnboundedReceiver<Command>,
-    sender: UnboundedSender<Event>,
-) {
+pub async fn run(http: reqwest::Client, mut commands: UnboundedReceiver<Command>, sender: UnboundedSender<Event>) {
     let mut config = Config::load();
     let events = Events { sender, http: http.clone() };
+    events.send(Event::Settings(config.settings.clone()));
     events.send(Event::Volume(config.volume));
-    let backend = Arc::new(Backend {
-        events: events.clone(),
-        playback: Playback::new(config.volume),
-        account: RwLock::new(None),
-        ticket: AtomicU64::new(0),
-    });
+    let (settings, settings_seen) = watch::channel(config.settings.clone());
+    // Die Wiedergabe läuft als eigene Aufgabe, damit ihre Befehle in Reihenfolge bleiben.
+    let (playback, playback_commands) = tokio::sync::mpsc::unbounded_channel();
+    let (account, account_seen) = watch::channel(None);
+    tokio::spawn(playback::run(events.clone(), playback_commands, account_seen, settings_seen));
+    let backend = Arc::new(Backend { events: events.clone(), account: RwLock::new(None), ticket: AtomicU64::new(0) });
     let mut connection: Option<JoinHandle<()>> = None;
 
-    let library = Token::stored(http.clone(), &config.client_id, Slot::Library);
-    let player = Token::stored(http.clone(), PLAYER_CLIENT_ID, Slot::Player);
-    match (library, player) {
-        (Some(library), Some(player)) if !config.client_id.is_empty() => {
-            connection = Some(tokio::spawn(backend.clone().connect(library, player, config.clone())));
+    match Token::stored(http.clone(), &config.client_id) {
+        Some(token) if !config.client_id.is_empty() => {
+            connection = Some(tokio::spawn(backend.clone().connect(token, config.client_id.clone(), account.clone())));
         }
         _ => events.send(Event::LoginRequired { client_id: config.client_id.clone(), error: None }),
     }
 
     while let Some(command) = commands.recv().await {
+        if let Command::Volume(volume) = &command {
+            config.volume = *volume;
+            let _ = config.save();
+        }
         match command {
             Command::Login { client_id } => {
                 config.client_id = client_id;
                 if let Some(connection) = connection.take() {
                     connection.abort();
                 }
-                let (backend, http, config) = (backend.clone(), http.clone(), config.clone());
+                let (backend, http, config, account) = (backend.clone(), http.clone(), config.clone(), account.clone());
                 connection = Some(tokio::spawn(async move {
                     let login = async {
-                        let tokens = auth::login(&http, &config.client_id).await?;
+                        let token = auth::login(&http, &config.client_id).await?;
                         config.save()?;
-                        anyhow::Ok(tokens)
+                        anyhow::Ok(token)
                     };
                     match login.await {
-                        Ok((library, player)) => backend.connect(library, player, config).await,
+                        Ok(token) => backend.connect(token, config.client_id, account).await,
                         Err(error) => backend.events.send(Event::LoginRequired {
                             client_id: config.client_id,
                             error: Some(error.to_string()),
@@ -150,17 +143,27 @@ pub async fn run(
                     }
                 }));
             }
-            Command::CancelLogin => {
+            Command::CancelLogin | Command::Logout => {
                 if let Some(connection) = connection.take() {
                     connection.abort();
+                }
+                if matches!(command, Command::Logout) {
+                    auth::forget();
+                    *backend.account.write().unwrap() = None;
+                    account.send_replace(None);
                 }
                 let client_id = config.client_id.clone();
                 events.send(Event::LoginRequired { client_id, error: None });
             }
-            Command::Volume(volume) => {
-                backend.playback.set_volume(volume);
-                config.volume = volume;
-                let _ = config.save();
+            Command::SaveSettings(new) => {
+                config.settings = new.clone();
+                settings.send_replace(new);
+                if let Err(error) = config.save() {
+                    backend.notice(error);
+                }
+            }
+            command if command.is_playback() => {
+                let _ = playback.send(command);
             }
             command => backend.clone().handle(command),
         }
@@ -168,17 +171,15 @@ pub async fn run(
 }
 
 impl Backend {
-    async fn connect(self: Arc<Self>, library: Token, player: Token, config: Config) {
-        let api = Api::new(self.events.http.clone(), library);
+    async fn connect(self: Arc<Self>, token: Token, client_id: String, slot: watch::Sender<Option<Arc<Account>>>) {
+        let api = Api::new(self.events.http.clone(), token);
         // Beim Autostart ist das Netz oft noch nicht da, deshalb mehrere Versuche.
         let mut attempt = 0;
-        let me = loop {
+        let (me, name) = loop {
             match api.me().await {
                 Ok(me) => break me,
                 Err(error) if error.is::<auth::Expired>() || attempt == 4 => {
-                    let error = Some(error.to_string());
-                    let client_id = config.client_id;
-                    return self.events.send(Event::LoginRequired { client_id, error });
+                    return self.events.send(Event::LoginRequired { client_id, error: Some(error.to_string()) });
                 }
                 Err(_) => {
                     attempt += 1;
@@ -188,24 +189,16 @@ impl Backend {
         };
         let account = Arc::new(Account { api, me });
         *self.account.write().unwrap() = Some(account.clone());
-        self.events.send(Event::LoggedIn);
-
-        let library = async {
-            match account.api.playlists(&account.me).await {
-                Ok(playlists) => self.events.send(Event::Playlists(playlists)),
-                Err(error) => self.notice(error),
-            }
-            match account.api.albums().await {
-                Ok(albums) => self.events.send(Event::Albums(albums)),
-                Err(error) => self.notice(error),
-            }
-        };
-        let playback = self.playback.run(player, config.device_id, self.events.clone());
-        let (_, error) = tokio::join!(library, playback);
-        self.events.send(Event::LoginRequired {
-            client_id: config.client_id,
-            error: Some(error.to_string()),
-        });
+        slot.send_replace(Some(account.clone()));
+        self.events.send(Event::LoggedIn { name: name.into() });
+        match account.api.playlists(&account.me).await {
+            Ok(playlists) => self.events.send(Event::Playlists(playlists)),
+            Err(error) => self.notice(error),
+        }
+        match account.api.albums().await {
+            Ok(albums) => self.events.send(Event::Albums(albums)),
+            Err(error) => self.notice(error),
+        }
     }
 
     fn notice(&self, error: anyhow::Error) {
@@ -217,55 +210,31 @@ impl Backend {
     }
 
     fn handle(self: Arc<Self>, command: Command) {
-        let result = match command {
-            Command::Open { ticket, view } => {
-                self.ticket.store(ticket, Ordering::Relaxed);
-                tokio::spawn(async move {
+        tokio::spawn(async move {
+            match command {
+                Command::Open { ticket, view } => {
+                    self.ticket.store(ticket, Ordering::Relaxed);
                     if let Err(error) = self.open(ticket, view).await {
                         self.events.send(Event::LoadFailed { ticket, message: error.to_string() });
                     }
-                });
-                return;
-            }
-            Command::Like { uri, liked } => {
-                tokio::spawn(async move {
+                }
+                Command::Like { uri, liked } => {
                     let result = async { self.account()?.api.set_liked(&uri, liked).await }.await;
                     if let Err(error) = result {
                         self.events.send(Event::Liked { uri, liked: !liked });
                         self.notice(error);
                     }
-                });
-                return;
-            }
-            Command::CheckLiked(uri) => {
-                tokio::spawn(async move {
+                }
+                Command::CheckLiked(uri) => {
                     let result = async { self.account()?.api.is_liked(&uri).await }.await;
                     if let Ok(liked) = result {
                         self.events.send(Event::Liked { uri, liked });
                     }
-                });
-                return;
+                }
+                // TODO Daten: Prefetch, ClearCache, Playlists anlegen und ändern
+                _ => {}
             }
-            Command::Play { view, uris, track, shuffle, repeat } => self.account().and_then(|account| {
-                let context = match view {
-                    View::Liked => Some(format!("spotify:user:{}:collection", account.me)),
-                    View::Playlist(playlist) => Some(format!("spotify:playlist:{}", playlist.id)),
-                    View::Album(album) => Some(format!("spotify:album:{}", album.id)),
-                    View::Search(_) => None,
-                };
-                self.playback.load(Load { context, uris, track, shuffle, repeat })
-            }),
-            Command::PlayPause { resume_remote } => self.playback.play_pause(resume_remote),
-            Command::Next => self.playback.next(),
-            Command::Previous => self.playback.previous(),
-            Command::Seek(position) => self.playback.seek(position),
-            Command::Shuffle(shuffle) => self.playback.shuffle(shuffle),
-            Command::Repeat(repeat) => self.playback.repeat(repeat),
-            Command::Login { .. } | Command::CancelLogin | Command::Volume(_) => Ok(()),
-        };
-        if let Err(error) = result {
-            self.notice(error);
-        }
+        });
     }
 
     fn is_current(&self, ticket: u64) -> bool {
@@ -281,27 +250,11 @@ impl Backend {
                 self.pages(ticket, |offset| api.album_tracks(&album, offset)).await
             }
             View::Playlist(playlist) => {
-                if playlist.own {
-                    let path = format!("/playlists/{}/items", playlist.id);
-                    return self.pages(ticket, |offset| api.tracks(&path, offset)).await;
-                }
-                let uris = self.playback.playlist_uris(&playlist.id).await?;
-                let batches = uris.len().div_ceil(DESCRIBE_BATCH).max(1);
-                for index in 0..batches {
-                    if !self.is_current(ticket) {
-                        return Ok(());
-                    }
-                    let start = index * DESCRIBE_BATCH;
-                    let batch = &uris[start..uris.len().min(start + DESCRIBE_BATCH)];
-                    let tracks = if batch.is_empty() {
-                        Vec::new()
-                    } else {
-                        self.playback.describe(batch).await?
-                    };
-                    self.events.send(Event::Tracks { ticket, tracks, done: index + 1 == batches });
-                }
-                Ok(())
+                let path = format!("/playlists/{}/items", playlist.id);
+                self.pages(ticket, |offset| api.tracks(&path, offset)).await
             }
+            // TODO Daten: Startseite
+            View::Home | View::Settings => Ok(()),
             View::Search(query) => {
                 // Spotify liefert höchstens zehn Treffer pro Anfrage.
                 for page in 0..3 {
@@ -310,10 +263,10 @@ impl Backend {
                     }
                     let (tracks, albums) = api.search(&query, page * 10).await?;
                     if page == 0 {
-                        self.events.send(Event::FoundAlbums { ticket, albums });
+                        self.events.send(Event::Found { ticket, albums, playlists: Vec::new() });
                     }
                     let done = page == 2 || tracks.len() < 10;
-                    self.events.send(Event::Tracks { ticket, tracks, done });
+                    self.events.send(Event::Tracks { ticket, start: page * 10, tracks, total: None, done });
                     if done {
                         break;
                     }
@@ -327,10 +280,12 @@ impl Backend {
     where
         F: Future<Output = Result<(Vec<crate::model::Track>, Option<usize>)>>,
     {
-        let mut offset = 0;
+        let (mut offset, mut start) = (0, 0);
         while self.is_current(ticket) {
             let (tracks, next) = fetch(offset).await?;
-            self.events.send(Event::Tracks { ticket, tracks, done: next.is_none() });
+            let count = tracks.len();
+            self.events.send(Event::Tracks { ticket, start, tracks, total: None, done: next.is_none() });
+            start += count;
             match next {
                 Some(next) => offset = next,
                 None => break,

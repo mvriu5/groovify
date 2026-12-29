@@ -1,5 +1,4 @@
-//! Anmeldung über OAuth mit PKCE. Zwei Freigaben, ein Klick: Nach der ersten
-//! leitet der lokale Callback den Browser direkt zur zweiten weiter.
+//! Anmeldung über OAuth mit PKCE.
 
 use std::time::{Duration, Instant};
 
@@ -14,39 +13,25 @@ use tokio::{
     net::TcpListener,
 };
 
-/// Client-ID, mit der librespot sich als Wiedergabegerät anmeldet.
-pub const PLAYER_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-
-const LIBRARY_REDIRECT: &str = "http://127.0.0.1:8989/login";
-const PLAYER_REDIRECT: &str = "http://127.0.0.1:8898/login";
-const LIBRARY_SCOPES: &str =
-    "user-library-read user-library-modify playlist-read-private playlist-read-collaborative";
-const PLAYER_SCOPES: &str = "streaming";
+const REDIRECT: &str = "http://127.0.0.1:8989/login";
+const SCOPES: &str = "user-library-read user-library-modify playlist-read-private playlist-read-collaborative \
+    playlist-modify-public playlist-modify-private user-read-playback-state user-modify-playback-state \
+    user-read-recently-played user-top-read";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Copy)]
-pub enum Slot {
-    Library,
-    Player,
+/// Geheimnisse in der Windows-Anmeldeinformationsverwaltung.
+fn entry() -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new("groovify", "library")?)
 }
 
-impl Slot {
-    fn entry(self) -> Result<keyring::Entry> {
-        let name = match self {
-            Slot::Library => "library",
-            Slot::Player => "player",
-        };
-        Ok(keyring::Entry::new("groovify", name)?)
-    }
+fn save(token: &str) -> Result<()> {
+    entry()?.set_password(token).context("Anmeldung konnte nicht gespeichert werden")
+}
 
-    pub fn load(self) -> Option<String> {
-        self.entry().ok()?.get_password().ok()
-    }
-
-    pub fn save(self, token: &str) -> Result<()> {
-        self.entry()?
-            .set_password(token)
-            .context("Anmeldung konnte nicht gespeichert werden")
+/// Löscht die gespeicherte Anmeldung.
+pub fn forget() {
+    if let Ok(entry) = entry() {
+        let _ = entry.delete_credential();
     }
 }
 
@@ -54,7 +39,6 @@ impl Slot {
 pub struct Token {
     http: reqwest::Client,
     client_id: String,
-    slot: Slot,
     refresh: String,
     access: Option<(String, Instant)>,
 }
@@ -64,27 +48,34 @@ struct TokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_in: u64,
+    #[serde(default)]
+    scope: String,
 }
 
-/// Der Refresh-Token gilt nicht mehr, nur eine neue Anmeldung hilft.
+/// Nur eine neue Anmeldung hilft.
 #[derive(Debug)]
-pub struct Expired;
+pub enum Expired {
+    Token,
+    Scopes,
+}
 
 impl std::fmt::Display for Expired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Die Anmeldung ist abgelaufen. Bitte verbinde dich neu.")
+        f.write_str(match self {
+            Expired::Token => "Die Anmeldung ist abgelaufen. Bitte verbinde dich neu.",
+            Expired::Scopes => "Groovify kann jetzt mehr und braucht dafür einmal eine neue Freigabe.",
+        })
     }
 }
 
 impl std::error::Error for Expired {}
 
 impl Token {
-    pub fn stored(http: reqwest::Client, client_id: &str, slot: Slot) -> Option<Self> {
+    pub fn stored(http: reqwest::Client, client_id: &str) -> Option<Self> {
         Some(Self {
             http,
             client_id: client_id.into(),
-            slot,
-            refresh: slot.load()?,
+            refresh: entry().ok()?.get_password().ok()?,
             access: None,
         })
     }
@@ -110,18 +101,22 @@ impl Token {
             .send()
             .await?;
         if response.status() == 400 || response.status() == 401 {
-            return Err(Expired.into());
+            return Err(Expired::Token.into());
         }
         let token: TokenResponse = response.error_for_status()?.json().await?;
         self.accept(token)
     }
 
     fn accept(&mut self, token: TokenResponse) -> Result<String> {
+        let granted: Vec<_> = token.scope.split_whitespace().collect();
+        if !granted.is_empty() && !SCOPES.split_whitespace().all(|scope| granted.contains(&scope)) {
+            return Err(Expired::Scopes.into());
+        }
         if let Some(refresh) = token.refresh_token
             && !refresh.is_empty()
             && refresh != self.refresh
         {
-            self.slot.save(&refresh)?;
+            save(&refresh)?;
             self.refresh = refresh;
         }
         let lifetime = Duration::from_secs(token.expires_in.saturating_sub(60));
@@ -132,15 +127,13 @@ impl Token {
 
 struct Request {
     client_id: String,
-    redirect: &'static str,
-    slot: Slot,
     state: String,
     verifier: String,
     url: String,
 }
 
 impl Request {
-    fn new(client_id: &str, redirect: &'static str, scopes: &str, slot: Slot) -> Self {
+    fn new(client_id: &str) -> Self {
         let random = || {
             let bytes: [u8; 48] = rand::rng().random();
             URL_SAFE_NO_PAD.encode(bytes)
@@ -152,8 +145,8 @@ impl Request {
             &[
                 ("response_type", "code"),
                 ("client_id", client_id),
-                ("redirect_uri", redirect),
-                ("scope", scopes),
+                ("redirect_uri", REDIRECT),
+                ("scope", SCOPES),
                 ("state", &state),
                 ("code_challenge_method", "S256"),
                 ("code_challenge", &challenge),
@@ -161,7 +154,7 @@ impl Request {
         )
         .expect("gültige Adresse")
         .to_string();
-        Self { client_id: client_id.into(), redirect, slot, state, verifier, url }
+        Self { client_id: client_id.into(), state, verifier, url }
     }
 
     /// Wartet auf den Rücksprung des Browsers und beantwortet ihn mit `reply`.
@@ -201,7 +194,7 @@ impl Request {
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", &code),
-                ("redirect_uri", self.redirect),
+                ("redirect_uri", REDIRECT),
                 ("client_id", &self.client_id),
                 ("code_verifier", &self.verifier),
             ])
@@ -213,7 +206,6 @@ impl Request {
         let mut token = Token {
             http: http.clone(),
             client_id: self.client_id,
-            slot: self.slot,
             refresh: String::new(),
             access: None,
         };
@@ -234,29 +226,15 @@ fn page(message: &str) -> String {
     )
 }
 
-pub async fn login(http: &reqwest::Client, client_id: &str) -> Result<(Token, Token)> {
-    let bind = async |address: &str| {
-        TcpListener::bind(address)
-            .await
-            .map_err(|_| anyhow!("{address} ist belegt. Läuft noch eine andere Anmeldung?"))
-    };
-    let library_listener = bind("127.0.0.1:8989").await?;
-    let player_listener = bind("127.0.0.1:8898").await?;
-
-    let library = Request::new(client_id, LIBRARY_REDIRECT, LIBRARY_SCOPES, Slot::Library);
-    let player = Request::new(PLAYER_CLIENT_ID, PLAYER_REDIRECT, PLAYER_SCOPES, Slot::Player);
-    let forward = format!(
-        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        player.url
-    );
-
-    open_browser(&library.url)?;
+pub async fn login(http: &reqwest::Client, client_id: &str) -> Result<Token> {
+    let listener = TcpListener::bind("127.0.0.1:8989")
+        .await
+        .map_err(|_| anyhow!("Port 8989 ist belegt. Läuft noch eine andere Anmeldung?"))?;
+    let request = Request::new(client_id);
+    open_browser(&request.url)?;
     tokio::time::timeout(LOGIN_TIMEOUT, async {
-        let code = library.wait(&library_listener, &forward).await?;
-        let library = library.exchange(http, code).await?;
-        let code = player.wait(&player_listener, &page("Verbunden")).await?;
-        let player = player.exchange(http, code).await?;
-        Ok((library, player))
+        let code = request.wait(&listener, &page("Verbunden")).await?;
+        request.exchange(http, code).await
     })
     .await
     .map_err(|_| anyhow!("Die Anmeldung hat zu lange gedauert."))?
@@ -288,7 +266,7 @@ mod tests {
     async fn accepts_only_callbacks_of_this_login() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let request = Request::new("abc", LIBRARY_REDIRECT, LIBRARY_SCOPES, Slot::Library);
+        let request = Request::new("abc");
         assert!(request.url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8989%2Flogin"));
         assert!(!request.url.contains(&request.verifier));
 
@@ -308,7 +286,7 @@ mod tests {
     async fn reports_declined_login() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let request = Request::new("abc", LIBRARY_REDIRECT, LIBRARY_SCOPES, Slot::Library);
+        let request = Request::new("abc");
         let path = format!("/login?error=access_denied&state={}", request.state);
         let (code, _) = tokio::join!(request.wait(&listener, ""), call(port, &path));
         assert!(code.is_err());

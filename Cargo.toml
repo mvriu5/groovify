@@ -9,24 +9,20 @@ publish = false
 [dependencies]
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
-librespot-core = "0.8.0"
-librespot-playback = { version = "0.8.0", features = ["rodio-backend"] }
-librespot-connect = "0.8.0"
-librespot-metadata = "0.8.0"
-librespot-protocol = "0.8.0"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "fs"] }
+reqwest = { version = "0.12", features = ["json", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 futures = "0.3"
-protobuf = "3"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.9"
 keyring = { version = "3", features = ["windows-native"] }
 souvlaki = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tokio-tungstenite = "0.27"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1"
 raw-window-handle = "0.6"
 

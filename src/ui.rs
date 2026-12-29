@@ -21,9 +21,12 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     input::{InputEvent, TextInput},
-    model::{Album, Command, Event, Playlist, Repeat, Track, View},
+    model::{Album, Command, Event, Playlist, Repeat, Settings, StartView, Track, View, cover_at},
     theme,
 };
+
+mod library;
+mod player;
 
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
@@ -61,16 +64,20 @@ pub struct Root {
     view: View,
     ticket: u64,
     tracks: Vec<Track>,
+    /// Gesamtzahl, sobald bekannt. Für Platzhalterzeilen.
+    total: Option<usize>,
     found_albums: Vec<Album>,
     loading: bool,
     load_error: Option<SharedString>,
     list_scroll: UniformListScrollHandle,
 
-    player_ready: bool,
+    settings: Settings,
+    user: SharedString,
+    library: library::State,
+    player: player::State,
+
     now: Option<Track>,
     playing: bool,
-    /// Eine andere App oder ein anderes Gerät hat die Wiedergabe übernommen.
-    taken_over: bool,
     position: (u32, Instant),
     shuffle: bool,
     repeat: Repeat,
@@ -143,17 +150,20 @@ impl Root {
             tab: Tab::Playlists,
             playlists: Vec::new(),
             albums: Vec::new(),
-            view: View::Liked,
+            view: View::Home,
             ticket: 0,
             tracks: Vec::new(),
+            total: None,
             found_albums: Vec::new(),
             loading: false,
             load_error: None,
             list_scroll: UniformListScrollHandle::new(),
-            player_ready: false,
+            settings: Settings::default(),
+            user: SharedString::default(),
+            library: library::State::new(window, cx),
+            player: player::State::new(window, cx),
             now: None,
             playing: false,
-            taken_over: false,
             position: (0, Instant::now()),
             shuffle: false,
             repeat: Repeat::Off,
@@ -177,6 +187,8 @@ impl Root {
     }
 
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.library_event(&event, cx);
+        self.player_event(&event, cx);
         match event {
             Event::LoginRequired { client_id, error } => {
                 if self.client_id.read(cx).text().is_empty() {
@@ -185,39 +197,41 @@ impl Root {
                 self.playing = false;
                 self.screen = Screen::Login { error: error.map(Into::into), waiting: false };
             }
-            Event::LoggedIn => {
+            Event::LoggedIn { name } => {
+                self.user = name;
                 self.screen = Screen::Main;
-                self.open(View::Liked, cx);
+                self.open(if self.settings.start == StartView::Liked { View::Liked } else { View::Home }, cx);
             }
+            Event::Settings(settings) => self.settings = settings,
             Event::Playlists(playlists) => self.playlists = playlists,
             Event::Albums(albums) => self.albums = albums,
-            Event::Tracks { ticket, tracks, done } if ticket == self.ticket => {
+            Event::Tracks { ticket, start, tracks, total, done } if ticket == self.ticket => {
+                self.tracks.truncate(start);
                 self.tracks.extend(tracks);
+                self.total = total;
                 self.loading = !done;
             }
-            Event::FoundAlbums { ticket, albums } if ticket == self.ticket => self.found_albums = albums,
+            Event::Found { ticket, albums, .. } if ticket == self.ticket => self.found_albums = albums,
             Event::LoadFailed { ticket, message } if ticket == self.ticket => {
                 self.loading = false;
                 self.load_error = Some(message.into());
             }
             // Antworten auf Ansichten, die schon wieder verlassen wurden.
-            Event::Tracks { .. } | Event::FoundAlbums { .. } | Event::LoadFailed { .. } => return,
-            Event::PlayerReady(ready) => {
-                self.player_ready = ready;
-                if !ready {
-                    self.pause_at(self.position_ms());
-                }
+            Event::Tracks { .. } | Event::Found { .. } | Event::LoadFailed { .. } => return,
+            Event::NowPlaying(None) => {
+                self.now = None;
+                self.pause_at(0);
             }
-            Event::NowPlaying(track) => {
+            Event::NowPlaying(Some(track)) => {
                 self.send(Command::CheckLiked(track.uri.to_string()));
                 self.liked = false;
-                self.taken_over = false;
+                let large = cover_at(&track.cover, 640);
                 if let Some(media) = &mut self.media {
                     let _ = media.set_metadata(MediaMetadata {
                         title: Some(&track.name),
                         artist: Some(&track.artists),
                         album: Some(&track.album),
-                        cover_url: Some(track.cover.as_ref()).filter(|url| !url.is_empty()),
+                        cover_url: Some(large.as_ref()).filter(|url| !url.is_empty()),
                         duration: Some(Duration::from_millis(track.duration_ms as u64)),
                     });
                 }
@@ -226,14 +240,9 @@ impl Root {
             Event::Playing { position_ms } => {
                 self.position = (position_ms, Instant::now());
                 self.playing = true;
-                self.taken_over = false;
                 self.report_playback();
             }
             Event::Paused { position_ms } => self.pause_at(position_ms),
-            Event::Stopped => {
-                self.taken_over = true;
-                self.pause_at(self.position_ms());
-            }
             Event::Volume(volume) => {
                 if !matches!(self.drag, Some((Slider::Volume, _))) {
                     self.volume = volume;
@@ -246,12 +255,19 @@ impl Root {
                     self.liked = liked;
                 }
             }
-            Event::Accent { cover, rgb: color } => {
+            Event::Accent { cover, rgb: color, .. } => {
                 if self.now.as_ref().is_none_or(|now| now.cover == cover) {
                     self.accent = rgb(color);
                 }
             }
             Event::Notice(message) => self.show_notice(message.into(), cx),
+            // Darum kümmern sich library_event und player_event.
+            Event::Home(_)
+            | Event::PlaylistCreated(_)
+            | Event::PlaylistChanged { .. }
+            | Event::Devices(_)
+            | Event::Soloist(_)
+            | Event::NeedsDevice => {}
         }
         cx.notify();
     }
@@ -315,6 +331,7 @@ impl Root {
         self.ticket += 1;
         self.search_run += 1;
         self.tracks.clear();
+        self.total = None;
         self.found_albums.clear();
         self.load_error = None;
         self.loading = true;
@@ -352,10 +369,7 @@ impl Root {
             None if self.shuffle => None,
             None => Some(first.uri.to_string()),
         };
-        let uris = match self.view {
-            View::Search(_) => self.tracks.iter().map(|t| t.uri.to_string()).collect(),
-            _ => Vec::new(),
-        };
+        let uris = self.tracks.iter().map(|t| t.uri.to_string()).collect();
         self.send(Command::Play {
             view: self.view.clone(),
             uris,
@@ -370,7 +384,7 @@ impl Root {
         if self.now.is_none() {
             self.play(None, cx);
         } else {
-            self.send(Command::PlayPause { resume_remote: self.taken_over });
+            self.send(if self.playing { Command::Pause } else { Command::Resume });
         }
     }
 
@@ -702,6 +716,7 @@ impl Root {
                 ("Album", a.name.clone(), Some(a.artists.clone()), art)
             }
             View::Search(query) => ("Suche", query.clone(), None, div()),
+            View::Home | View::Settings => return div(),
         };
         let is_search = matches!(self.view, View::Search(_));
         let mut meta: Vec<String> = detail.iter().filter(|d| !d.is_empty()).map(|d| d.to_string()).collect();
@@ -830,8 +845,7 @@ impl Root {
             name: track.album.clone(),
             artists: track.artists.clone(),
             cover: track.cover.clone(),
-            // Spotify kodiert die Bildgröße im Namen: 64 px gegen 300 px tauschen.
-            cover_large: track.cover.replace("ab67616d00004851", "ab67616d00001e02").into(),
+            cover_large: cover_at(&track.cover, 300),
         };
         let row = div()
             .id(index)
@@ -939,117 +953,6 @@ impl Root {
                 .flex_1()
                 .min_h_0()
                 .pb_4(),
-            )
-    }
-
-    fn render_player(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let duration = self.now.as_ref().map_or(0, |now| now.duration_ms);
-        let progress = match self.drag {
-            Some((Slider::Seek, value)) => value,
-            _ => self.position_ms() as f32 / duration.max(1) as f32,
-        };
-        let toggle = |on: bool| if on { self.accent } else { theme::MUTED };
-        let time = |ms: u32| {
-            div().w_10().flex_none().text_size(px(12.)).text_color(theme::FAINT).child(clock(ms))
-        };
-        let repeat_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
-        let track = div().w(relative(0.27)).flex_none().min_w_0().flex().items_center().gap_3().map(|s| {
-            let Some(now) = &self.now else {
-                let hint = if self.player_ready { "Nichts ausgewählt" } else { "Wiedergabe verbindet sich …" };
-                return s.child(div().text_size(px(13.)).text_color(theme::FAINT).truncate().child(hint));
-            };
-            let heart = if self.liked { "heart-filled" } else { "heart" };
-            let label = if self.liked { "Aus Lieblingssongs entfernen" } else { "Zu Lieblingssongs hinzufügen" };
-            let artists = if self.taken_over { "Läuft auf einem anderen Gerät".into() } else { now.artists.clone() };
-            s.child(cover(&now.cover, &now.album, 52., 7.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(now.name.clone()),
-                        )
-                        .child(div().text_size(px(12.5)).text_color(theme::MUTED).truncate().child(artists)),
-                )
-                .child(self.icon_button("like", label, heart, toggle(self.liked), cx, Self::toggle_liked))
-        });
-        div()
-            .h(px(88.))
-            .flex_none()
-            .w_full()
-            .px_5()
-            .flex()
-            .items_center()
-            .gap_5()
-            .bg(theme::SIDEBAR)
-            .border_t_1()
-            .border_color(theme::LINE)
-            .child(track)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(self.icon_button(
-                                "shuffle", "Zufallswiedergabe", "shuffle", toggle(self.shuffle), cx,
-                                Self::toggle_shuffle,
-                            ))
-                            .child(self.icon_button("previous", "Zurück", "prev", theme::TEXT, cx, |this, _| {
-                                this.send(Command::Previous)
-                            }))
-                            .child(
-                                self.play_button("play", 38., self.playing, theme::TEXT)
-                                    .on_click(cx.listener(|this, _, _, cx| this.play_pause(cx))),
-                            )
-                            .child(self.icon_button("next", "Weiter", "next", theme::TEXT, cx, |this, _| {
-                                this.send(Command::Next)
-                            }))
-                            .child(self.icon_button(
-                                "repeat", "Wiederholen", repeat_icon, toggle(self.repeat != Repeat::Off), cx,
-                                Self::cycle_repeat,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(560.))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(time((progress * duration as f32) as u32).text_right())
-                            .child(self.slider(Slider::Seek, progress.clamp(0., 1.), cx))
-                            .child(time(duration)),
-                    ),
-            )
-            .child(
-                div().w(relative(0.2)).flex_none().flex().justify_end().child(
-                    div()
-                        .w_full()
-                        .max_w(px(150.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.icon_button(
-                            "mute",
-                            "Stummschalten",
-                            if self.volume > 0. { "volume" } else { "mute" },
-                            theme::MUTED,
-                            cx,
-                            Self::toggle_mute,
-                        ))
-                        .child(self.slider(Slider::Volume, self.volume, cx)),
-                ),
             )
     }
 
@@ -1186,9 +1089,16 @@ impl Render for Root {
                         .min_h_0()
                         .flex()
                         .child(self.render_sidebar(sidebar, cx))
-                        .child(self.render_content(wide, cx)),
+                        .child(match self.view {
+                            View::Home => self.render_home(wide, cx),
+                            View::Settings => self.render_settings(cx),
+                            _ => self.render_content(wide, cx).into_any_element(),
+                        }),
                 )
-                .child(self.render_player(cx))
+                .child(self.render_player(window, cx))
+                .children(self.render_dialog(window, cx))
+                .children(self.render_device_menu(window, cx))
+                .children(self.render_fullscreen(window, cx))
             })
             .when_some(self.notice.clone(), |s, notice| {
                 s.child(
