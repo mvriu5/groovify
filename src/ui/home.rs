@@ -1,6 +1,7 @@
 //! Startseite: Schnellzugriff, zuletzt und oft Gehörtes.
 
 use super::*;
+use crate::platform::local_hour;
 use tracks::{Place, album_of};
 
 const GAP: f32 = 16.;
@@ -201,19 +202,6 @@ fn greeting(hour: u16) -> &'static str {
         11..=17 => "Guten Tag",
         _ => "Guten Abend",
     }
-}
-
-/// Stunde der Ortszeit. Die Standardbibliothek kennt nur UTC.
-fn local_hour() -> u16 {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        /// Füllt eine SYSTEMTIME: Jahr, Monat, Wochentag, Tag, Stunde, Minute, Sekunde, Millisekunde.
-        fn GetLocalTime(time: *mut [u16; 8]);
-    }
-    let mut time = [0u16; 8];
-    // SAFETY: SYSTEMTIME besteht aus genau acht u16, der Zeiger gilt für die Dauer des Aufrufs.
-    unsafe { GetLocalTime(&mut time) };
-    time[4]
 }
 
 #[cfg(test)]

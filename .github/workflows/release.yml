@@ -1,0 +1,121 @@
+name: Build
+on:
+  push:
+    branches: [main, mac]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Includes the C runtime, so Windows needs no extra download.
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Read the version
+        run: |
+          version=$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::The tag must match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          set -o pipefail
+          cargo test --release --locked --message-format short 2>&1 | tee test.log || {
+            echo "::error::$(grep -E '^src|^error|panicked|FAILED' -A2 test.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          }
+      - name: Test the real Soloist
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          cargo test --release --locked real_soloist -- --ignored --nocapture 2>&1 | tee soloist.log || {
+            echo "::error::$(tail -30 soloist.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          }
+      - run: cargo build --release --locked
+      - name: Start the demo
+        run: |
+          target/release/groovify --demo & app=$!
+          sleep 8
+          kill -0 "$app" || { echo "::error::Groovify quit right after the start"; exit 1; }
+          if [[ "$RUNNER_OS" == macOS && "$GITHUB_REF_NAME" == mac ]]; then
+            screencapture -x shot.png && sips -Z 1000 -s format jpeg -s formatOptions 45 shot.png --out shot.jpg
+            split -b 45000 shot.jpg part-
+            for part in part-*; do echo "::notice title=$part::$(base64 -i "$part" | tr -d '\n')"; done
+          fi
+          kill "$app"
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/macos.sh "$VERSION"
+          sudo installer -pkg dist/Groovify-macOS-ARM64.pkg -target /
+          codesign --verify --strict /Applications/Groovify.app
+          cmp target/release/groovify /Applications/Groovify.app/Contents/MacOS/groovify
+          rm -r dist/Groovify.app
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/groovify.exe dist
+          Compress-Archive dist/groovify.exe dist/Groovify-Windows-X64.zip
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { choco install innosetup --yes --no-progress }
+          & $compiler "/DVersion=$env:VERSION" packaging/setup.iss
+          if ($LASTEXITCODE) { throw 'The installer could not be built.' }
+          $dest = Join-Path $env:RUNNER_TEMP Groovify
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          Start-Process dist/Groovify-Windows-X64-Setup.exe -Wait -ArgumentList ($quiet + "/DIR=`"$dest`"")
+          if ((Get-FileHash "$dest/groovify.exe").Hash -ne (Get-FileHash dist/groovify.exe).Hash) { throw 'Wrong file installed.' }
+          Start-Process "$dest/unins000.exe" -Wait -ArgumentList $quiet
+          if (Test-Path "$dest/groovify.exe") { throw 'The uninstaller left the app behind.' }
+          Remove-Item dist/groovify.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Groovify-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum Groovify-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Groovify ${GITHUB_REF_NAME#v}" --notes-file ../packaging/release-notes.md Groovify-* SHA256SUMS.txt

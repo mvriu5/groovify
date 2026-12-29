@@ -9,6 +9,7 @@ mod demo;
 mod input;
 mod library;
 mod model;
+mod platform;
 mod playback;
 mod soloist;
 mod theme;
@@ -38,6 +39,9 @@ icons!(
     "search", "heart", "heart-filled", "play", "pause", "next", "prev", "shuffle", "repeat",
     "repeat-one", "volume", "mute", "minimize", "maximize", "close", "home", "settings", "plus", "check", "more", "trash", "edit", "queue", "devices", "computer", "phone", "speaker", "tv", "expand", "collapse", "timer", "logout", "playlist", "liked", "liked-small", "back", "forward",
 );
+
+#[cfg(target_os = "macos")]
+gpui::actions!(groovify, [Quit]);
 
 struct Assets;
 
@@ -105,6 +109,13 @@ fn main() {
     let covers = Arc::new(CoverClient { covers, runtime: runtime.handle().clone() });
     gpui_platform::application().with_assets(Assets).with_http_client(covers).run(move |cx| {
         input::bind_keys(cx);
+        // Auf dem Mac gehören ⌘Q und der Eintrag zum Beenden in die Menüleiste.
+        #[cfg(target_os = "macos")]
+        {
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus([gpui::Menu::new("Groovify").items([gpui::MenuItem::action("Groovify beenden", Quit)])]);
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -117,7 +128,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("Groovify".into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: Some(gpui::point(px(16.), px(12.))),
             }),
             ..Default::default()
         };

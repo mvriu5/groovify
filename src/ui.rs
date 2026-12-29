@@ -20,6 +20,7 @@ use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, M
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    platform,
     input::{InputEvent, TextInput},
     model::{Album, Command, Event, Home, Playlist, Repeat, Settings, StartView, Track, View, cover_at},
     theme,
@@ -659,7 +660,7 @@ impl Root {
         }
         // Gilt für jedes Textfeld, auch in Dialogen und in den Einstellungen.
         let typing = window.context_stack().iter().any(|context| context.contains("TextInput"));
-        let ctrl = event.keystroke.modifiers.control;
+        let ctrl = platform::main_key(&event.keystroke.modifiers);
         match self.overlay_key(event.keystroke.key.as_str(), window, cx) {
             Some(true) => return cx.stop_propagation(),
             Some(false) => return,
@@ -918,7 +919,7 @@ impl Render for Root {
             .relative()
             .flex()
             .flex_col()
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::UI_FONT)
             .text_size(px(14.))
             .text_color(theme::TEXT)
             .on_key_down(cx.listener(Self::key_down))
@@ -1099,22 +1100,31 @@ fn title_bar() -> impl IntoElement {
         .w_full()
         .flex_none()
         .flex()
-        .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-        .child(button("minimize", "minimize", WindowControlArea::Min))
-        .child(button("maximize", "maximize", WindowControlArea::Max))
-        .child(button("close", "close", WindowControlArea::Close))
+        .child(platform::drag_area(div().flex_1().h_full()))
+        // Der Mac bringt seine Knöpfe selbst mit.
+        .when(cfg!(windows), |s| {
+            s.child(button("minimize", "minimize", WindowControlArea::Min))
+                .child(button("maximize", "maximize", WindowControlArea::Max))
+                .child(button("close", "close", WindowControlArea::Close))
+        })
 }
 
-/// Medientasten und die Medienanzeige von Windows.
+/// Medientasten und die Medienanzeige des Systems.
 fn media_controls(window: &Window, cx: &mut Context<Root>) -> Option<MediaControls> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
-        return None;
+    #[cfg(windows)]
+    let hwnd = {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+            return None;
+        };
+        Some(handle.hwnd.get() as *mut std::ffi::c_void)
     };
+    #[cfg(not(windows))]
+    let (_, hwnd) = (window, None);
     let mut controls = MediaControls::new(PlatformConfig {
         dbus_name: "groovify",
         display_name: "Groovify",
-        hwnd: Some(handle.hwnd.get() as *mut std::ffi::c_void),
+        hwnd,
     })
     .ok()?;
     let (sender, mut receiver) = mpsc::unbounded();

@@ -7,6 +7,7 @@ use gpui::{
 
 use super::super::{Root, glyph};
 use crate::{
+    platform,
     model::{Command, Soloist},
     theme,
 };
@@ -39,12 +40,13 @@ impl Root {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Dieser PC"))
+            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(platform::THIS_COMPUTER))
             .when(self.player.soloist != Soloist::Ready, |s| {
-                s.child(text(
-                    "Damit Musik auf diesem PC läuft, nutzt Groovify Soloist, den Wiedergabedienst von Spotify. \
+                s.child(text(format!(
+                    "Damit Musik auf diesem {} läuft, nutzt Groovify Soloist, den Wiedergabedienst von Spotify. \
                      Dafür brauchst du einmal einen persönlichen Schlüssel.",
-                ))
+                    platform::COMPUTER,
+                )))
             })
             .child(body)
             .into_any_element()

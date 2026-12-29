@@ -14,6 +14,7 @@ use gpui::{
 
 use super::{super::{Root, clock, cover, glyph}, ambient::Ambient};
 use crate::{
+    platform,
     model::{Command, Track, cover_at},
     theme,
 };
@@ -373,7 +374,7 @@ impl Root {
                 div()
                     .text_size(px(26.))
                     .line_height(px(34.))
-                    .font_family("Segoe UI Variable Display")
+                    .font_family(platform::DISPLAY_FONT)
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
                     .child(title),
@@ -592,22 +593,17 @@ impl Placement {
 /// Blendet den Mauszeiger aus, solange es lebt. GPUI bietet dafür nichts an.
 struct HiddenCursor;
 
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn ShowCursor(show: i32) -> i32;
-}
-
 impl HiddenCursor {
     fn new() -> Self {
-        // Windows zählt mit, jedes Ausblenden braucht genau ein Einblenden (siehe Drop).
-        unsafe { ShowCursor(0) };
+        // Das System zählt mit, jedes Ausblenden braucht genau ein Einblenden (siehe Drop).
+        platform::show_cursor(false);
         Self
     }
 }
 
 impl Drop for HiddenCursor {
     fn drop(&mut self) {
-        unsafe { ShowCursor(1) };
+        platform::show_cursor(true);
     }
 }
 

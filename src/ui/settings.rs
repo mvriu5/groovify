@@ -17,12 +17,12 @@ const SWATCHES: [(&str, u32); 8] = [
 
 const SHORTCUTS: [(&str, &[&str]); 8] = [
     ("Abspielen oder anhalten", &["Leertaste"]),
-    ("Nächster Titel", &["Strg", "→"]),
-    ("Vorheriger Titel", &["Strg", "←"]),
-    ("Lauter", &["Strg", "↑"]),
-    ("Leiser", &["Strg", "↓"]),
-    ("Suchen", &["Strg", "K"]),
-    ("Vollbild", &["F11"]),
+    ("Nächster Titel", &[platform::MAIN_KEY, "→"]),
+    ("Vorheriger Titel", &[platform::MAIN_KEY, "←"]),
+    ("Lauter", &[platform::MAIN_KEY, "↑"]),
+    ("Leiser", &[platform::MAIN_KEY, "↓"]),
+    ("Suchen", &[platform::MAIN_KEY, "K"]),
+    ("Vollbild", &[platform::FULLSCREEN_KEY]),
     ("Suche leeren, Dialog schließen", &["Esc"]),
 ];
 
@@ -73,7 +73,7 @@ impl Root {
             .child(group("Wiedergabe"))
             .child(row(
                 "Lautstärke angleichen",
-                "Gleicht laute und leise Titel an, wenn dieser PC spielt.",
+                "Gleicht laute und leise Titel an, wenn dieser Rechner spielt.",
                 segments().children(
                     [
                         ("norm-off", "Aus", Normalization::Off),
@@ -105,7 +105,7 @@ impl Root {
                         this.set_sleep(Some(Sleep::TrackEnd), cx)
                     })),
             ))
-            .child(group("Dieser PC"))
+            .child(group(platform::THIS_COMPUTER))
             .child(self.render_soloist_setup(cx))
             .child(group("Speicher"))
             .child(row(

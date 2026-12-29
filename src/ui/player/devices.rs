@@ -9,6 +9,7 @@ use gpui::{
 
 use super::super::{Root, glyph};
 use crate::{
+    platform,
     model::{Command, Device, DeviceKind, Soloist, View},
     theme,
 };
@@ -124,7 +125,7 @@ impl Root {
         } else {
             None
         };
-        let name = if device.local { "Dieser PC".into() } else { device.name.clone() };
+        let name = if device.local { platform::THIS_COMPUTER.into() } else { device.name.clone() };
         let usable = !device.restricted && !device.active && !pending;
         let id = device.id.clone();
         row(("device", index).into(), icon(device.kind), name, detail, color)
@@ -154,7 +155,7 @@ impl Root {
             Soloist::NeedsPairing { .. } => "Noch einmal in Spotify auswählen".into(),
             _ => "Einmalig einrichten".into(),
         };
-        row("setup-local".into(), "computer", "Auf diesem PC abspielen".into(), Some(detail), theme::TEXT)
+        row("setup-local".into(), "computer", format!("Auf diesem {} abspielen", platform::COMPUTER).into(), Some(detail), theme::TEXT)
             .cursor_pointer()
             .hover(|s| s.bg(theme::HOVER))
             .on_click(cx.listener(|this, _, _, cx| {

@@ -1,11 +1,8 @@
-//! Spotify Soloist: Spotifys eigener Abspieldienst, der auf diesem PC als Connect-Gerät läuft.
+//! Spotify Soloist: Spotifys eigener Abspieldienst, der auf diesem Rechner als Connect-Gerät läuft.
 
 use std::{
     convert::Infallible,
-    ffi::c_void,
-    io::{Cursor, Read},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -16,29 +13,20 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     task::JoinHandle,
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_tungstenite::tungstenite::Message as Frame;
-use windows::Win32::{
-    Foundation::HANDLE,
-    System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    },
-};
-
+use crate::platform::{SOLOIST_DOWNLOAD, SOLOIST_EXE, contain, prepare, unpack};
 use crate::model::{Normalization, Repeat, Soloist, Track, cover_at};
 
 /// Unter diesem Namen erscheint das Gerät in Spotify.
 pub const NAME: &str = "Groovify";
 
-const DOWNLOAD: &str = "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip";
 /// Jede Version läuft 90 Tage und beendet sich danach mit diesem Code.
 const EXPIRED: i32 = 10;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Ordner mit Programm, Anmeldung und Zwischenspeicher.
 #[derive(Clone)]
@@ -50,7 +38,7 @@ impl Folder {
     }
 
     fn exe(&self) -> PathBuf {
-        self.0.join("bin").join("soloist.exe")
+        self.0.join("bin").join(SOLOIST_EXE)
     }
 
     fn data(&self) -> PathBuf {
@@ -302,7 +290,8 @@ impl Options {
 
 fn program(folder: &Folder) -> Command {
     let mut command = Command::new(folder.exe());
-    command.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).kill_on_drop(true);
+    prepare(&mut command);
+    command.stdin(Stdio::null()).kill_on_drop(true);
     command
 }
 
@@ -321,7 +310,7 @@ async fn download(folder: &Folder, updates: &UnboundedSender<Update>) -> Result<
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .build()?;
-    let mut response = http.get(DOWNLOAD).send().await.context(FAILED)?;
+    let mut response = http.get(SOLOIST_DOWNLOAD).send().await.context(FAILED)?;
     ensure!(response.status().is_success(), FAILED);
     let total = response.content_length().filter(|total| *total > 0);
     let (mut archive, mut shown) = (Vec::new(), 0);
@@ -335,23 +324,6 @@ async fn download(folder: &Folder, updates: &UnboundedSender<Update>) -> Result<
     }
     let exe = folder.exe();
     tokio::task::spawn_blocking(move || unpack(&archive, &exe)).await?.context("Soloist ließ sich nicht entpacken.")
-}
-
-fn unpack(archive: &[u8], exe: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(archive))?;
-    let mut program = Vec::new();
-    archive.by_name("soloist.exe")?.read_to_end(&mut program)?;
-    std::fs::create_dir_all(exe.parent().context("Kein Ordner")?)?;
-    let new = exe.with_extension("new");
-    std::fs::write(&new, program)?;
-    // Eine gerade beendete Version ist noch kurz gesperrt.
-    for _ in 0..20 {
-        if std::fs::rename(&new, exe).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(std::fs::rename(&new, exe)?)
 }
 
 /// Übergibt den Schlüssel über die Standardeingabe, damit er in keiner Prozessliste steht.
@@ -373,27 +345,6 @@ async fn save_key(folder: &Folder, key: &str) -> Result<()> {
         sleep(Duration::from_millis(300)).await;
     }
     bail!(FAILED)
-}
-
-/// Bindet das Programm samt Hilfsprozess an Groovify: Schließt sich der Job, enden beide,
-/// auch wenn Groovify abstürzt.
-fn contain(child: &Child) -> Result<OwnedHandle> {
-    let process = child.raw_handle().context("Soloist wurde sofort beendet.")?;
-    // SAFETY: Beide Handles sind gültig, `job` gehört ab hier dem `OwnedHandle`.
-    unsafe {
-        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0);
-        let handle = HANDLE(job.as_raw_handle());
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
-            handle,
-            JobObjectExtendedLimitInformation,
-            &limits as *const _ as *const c_void,
-            size_of_val(&limits) as u32,
-        )?;
-        AssignProcessToJobObject(handle, HANDLE(process))?;
-        Ok(job)
-    }
 }
 
 /// Liest die Ausgabe mit, damit Soloist nicht blockiert, und merkt sich den letzten Fehler.
@@ -644,9 +595,30 @@ mod tests {
         folder.remove().await.unwrap();
     }
 
+    #[cfg(windows)]
     fn exists(pid: u32) -> bool {
         let list = std::process::Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).output();
-        String::from_utf8_lossy(&list.unwrap().stdout).contains("soloist.exe")
+        String::from_utf8_lossy(&list.unwrap().stdout).contains(SOLOIST_EXE)
+    }
+
+    #[cfg(windows)]
+    fn helpers(pid: u32) -> Vec<u32> {
+        let query = format!(
+            "(Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq {pid} -and $_.Name -eq '{SOLOIST_EXE}' }}).ProcessId"
+        );
+        let list = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &query]).output().unwrap();
+        String::from_utf8_lossy(&list.stdout).split_whitespace().map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exists(pid: u32) -> bool {
+        std::process::Command::new("ps").args(["-p", &pid.to_string()]).output().unwrap().status.success()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn helpers(pid: u32) -> Vec<u32> {
+        let list = std::process::Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
+        String::from_utf8_lossy(&list.stdout).split_whitespace().map(|pid| pid.parse().unwrap()).collect()
     }
 
     /// Lädt das echte Programm in einen Testordner: `cargo test -- --ignored`.
@@ -684,15 +656,12 @@ mod tests {
         assert!(timeout(Duration::from_secs(5), error).await.unwrap());
 
         let pid: u32 = std::fs::read_to_string(folder.data().join("soloist.pid")).unwrap().trim().parse().unwrap();
-        let query = format!(
-            "(Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq {pid} -and $_.Name -eq 'soloist.exe' }}).ProcessId"
-        );
-        let helper = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &query]).output().unwrap();
-        let helper: u32 = String::from_utf8_lossy(&helper.stdout).trim().parse().expect("Hilfsprozess");
-        assert!(exists(pid) && exists(helper));
+        let helpers = helpers(pid);
+        println!("{} Hilfsprozesse", helpers.len());
+        assert!(exists(pid) && helpers.iter().all(|pid| exists(*pid)));
         service.stop().await;
         sleep(Duration::from_millis(500)).await;
-        assert!(!exists(pid) && !exists(helper));
+        assert!(!exists(pid) && !helpers.iter().any(|pid| exists(*pid)));
 
         // Ohne Schlüssel gibt Soloist auf.
         std::fs::remove_file(folder.data().join("credentials").join("api_key")).unwrap();

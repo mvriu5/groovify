@@ -12,6 +12,7 @@ use gpui::{
 
 use super::{Root, Slider, clock, cover, glyph};
 use crate::{
+    platform,
     input::{InputEvent, TextInput},
     model::{Command, Device, Event, Repeat, Soloist},
     theme,
@@ -120,8 +121,8 @@ impl Root {
             "escape" if full => self.close_fullscreen(cx),
             "escape" if self.player.menu.is_some() => self.player.menu = None,
             // Die Suche liegt gerade unsichtbar darunter.
-            "k" | "f" if modifiers.control && full => {}
-            "up" | "down" if modifiers.control && self.player.volume_locked() => {}
+            "k" | "f" if platform::main_key(&modifiers) && full => {}
+            "up" | "down" if platform::main_key(&modifiers) && self.player.volume_locked() => {}
             "escape" => return false,
             _ => return plain && self.player.key.focus_handle(cx).is_focused(window),
         }
@@ -309,7 +310,7 @@ impl Render for Tip {
             .bg(rgb(0x2a2a2c))
             .border_1()
             .border_color(theme::LINE)
-            .font_family("Segoe UI Variable Text")
+            .font_family(platform::UI_FONT)
             .text_size(px(12.))
             .text_color(theme::TEXT)
             .child(self.0.clone())

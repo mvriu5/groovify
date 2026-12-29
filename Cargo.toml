@@ -2,13 +2,13 @@
 name = "groovify"
 version = "0.1.0"
 edition = "2024"
-description = "A lightweight native Spotify player for Windows"
+description = "A lightweight native Spotify player for Windows and macOS"
 repository = "https://github.com/mvriu5/groovify"
 publish = false
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "fs"] }
 reqwest = { version = "0.12", features = ["json", "gzip"] }
 serde = { version = "1", features = ["derive"] }
@@ -18,16 +18,21 @@ futures = "0.3"
 sha2 = "0.10"
 base64 = "0.22"
 rand = "0.9"
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 souvlaki = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tokio-tungstenite = "0.27"
-zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
 
-[build-dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 [profile.dev]

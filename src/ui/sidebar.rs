@@ -26,7 +26,7 @@ impl Root {
             .flex()
             .flex_col()
             .bg(theme::SIDEBAR)
-            .child(div().h_4().w_full().flex_none().window_control_area(WindowControlArea::Drag))
+            .child(platform::top_bar(div()))
             .child(self.render_search_field(cx))
             .child(
                 div()

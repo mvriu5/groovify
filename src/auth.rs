@@ -19,7 +19,7 @@ const SCOPES: &str = "user-library-read user-library-modify playlist-read-privat
     user-read-recently-played user-top-read";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Geheimnisse in der Windows-Anmeldeinformationsverwaltung.
+/// Geheimnisse in der Anmeldeinformationsverwaltung von Windows oder im Schlüsselbund.
 fn entry() -> Result<keyring::Entry> {
     Ok(keyring::Entry::new("groovify", "library")?)
 }
@@ -241,12 +241,7 @@ pub async fn login(http: &reqwest::Client, client_id: &str) -> Result<Token> {
 }
 
 fn open_browser(url: &str) -> Result<()> {
-    // rundll32 statt `cmd /c start`, weil cmd die & in der Adresse auswerten würde.
-    std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .spawn()
-        .context("Der Browser ließ sich nicht öffnen")?;
-    Ok(())
+    crate::platform::open_browser(url).context("Der Browser ließ sich nicht öffnen")
 }
 
 #[cfg(test)]
