@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [main, mac]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -61,15 +61,6 @@ jobs:
           target/release/groovify --demo 2> demo.log & app=$!
           sleep 8
           kill -0 "$app" || { echo "::error::Groovify quit right after the start: $(tr '\n' ' ' < demo.log)"; exit 1; }
-          if [[ "$RUNNER_OS" == macOS && "$GITHUB_REF_NAME" == mac ]]; then
-            screencapture -x shot.png && sips -Z 1000 -s format jpeg -s formatOptions 40 shot.png --out shot.jpg
-            split -b 3000 shot.jpg part-
-            n=0
-            for part in part-*; do
-              level=notice; [ $n -ge 9 ] && level=warning; [ $n -ge 18 ] && level=error
-              echo "::$level title=$part::$(base64 -i "$part" | tr -d '\n')"; n=$((n + 1))
-            done
-          fi
           kill "$app"
       - name: Package macOS
         if: runner.os == 'macOS'
