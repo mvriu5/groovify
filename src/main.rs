@@ -3,9 +3,11 @@
 mod api;
 mod auth;
 mod backend;
+mod cache;
 mod color;
 mod demo;
 mod input;
+mod library;
 mod model;
 mod playback;
 mod soloist;
@@ -49,9 +51,9 @@ impl AssetSource for Assets {
     }
 }
 
-/// Lädt Cover für GPUI über denselben HTTP-Client wie das Backend.
+/// Lädt Cover für GPUI über denselben Speicher wie das Backend.
 struct CoverClient {
-    http: reqwest::Client,
+    covers: Arc<cache::Covers>,
     runtime: tokio::runtime::Handle,
 }
 
@@ -65,13 +67,11 @@ impl HttpClient for CoverClient {
     }
 
     fn send(&self, request: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
-        let http = self.http.clone();
+        let covers = self.covers.clone();
         // GPUI ruft von eigenen Threads auf, reqwest braucht aber die Tokio-Laufzeit.
         let task = self.runtime.spawn(async move {
-            let response = http.get(request.uri().to_string()).send().await?;
-            let status = response.status().as_u16();
-            let body = response.bytes().await?;
-            Ok(Response::builder().status(status).body(AsyncBody::from_bytes(body))?)
+            let (status, body) = covers.get(&request.uri().to_string()).await?;
+            Ok(Response::builder().status(status).body(AsyncBody::from(body))?)
         });
         async move { task.await? }.boxed()
     }
@@ -89,15 +89,20 @@ fn main() {
         .build()
         .expect("HTTP-Client");
 
+    let covers = Arc::new(cache::Covers::new(http.clone(), cache::root()));
+    if let Some(root) = cache::root() {
+        runtime.spawn_blocking(move || cache::trim_all(&root));
+    }
+
     let (commands, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (event_sender, events) = mpsc::unbounded();
     if std::env::args().any(|arg| arg == "--demo") {
         runtime.spawn(demo::run(command_receiver, event_sender));
     } else {
-        runtime.spawn(backend::run(http.clone(), command_receiver, event_sender));
+        runtime.spawn(backend::run(http, covers.clone(), command_receiver, event_sender));
     }
 
-    let covers = Arc::new(CoverClient { http, runtime: runtime.handle().clone() });
+    let covers = Arc::new(CoverClient { covers, runtime: runtime.handle().clone() });
     gpui_platform::application().with_assets(Assets).with_http_client(covers).run(move |cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
