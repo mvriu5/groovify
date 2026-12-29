@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 112 112"><defs>
+<linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38d48c"/><stop offset=".46" stop-color="#12906a"/><stop offset="1" stop-color="#06363c"/></linearGradient>
+<radialGradient id="light" cx=".16" cy=".06" r=".8"><stop offset="0" stop-color="#dcffc8" stop-opacity=".45"/><stop offset="1" stop-color="#e6ffd0" stop-opacity="0"/></radialGradient>
+<radialGradient id="deep" cx=".1" cy="1.05" r=".75"><stop offset="0" stop-color="#0b7f97" stop-opacity=".75"/><stop offset="1" stop-color="#0b7f97" stop-opacity="0"/></radialGradient>
+<radialGradient id="halo"><stop offset="0" stop-color="#d8ffe9" stop-opacity=".55"/><stop offset=".5" stop-color="#8ff5c4" stop-opacity=".2"/><stop offset="1" stop-color="#8ff5c4" stop-opacity="0"/></radialGradient>
+<linearGradient id="heart" x1=".2" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#bdeed6"/></linearGradient>
+<filter id="shade" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.5"/></filter></defs>
+<rect width="112" height="112" fill="url(#base)"/><rect width="112" height="112" fill="url(#deep)"/><rect width="112" height="112" fill="url(#light)"/>
+<circle cx="56" cy="56" r="46" fill="url(#halo)"/>
+<g transform="translate(0 5)"><path transform="translate(20.0 18.2) scale(3.0)" d="M12 20.5 4.3 12.8a5 5 0 0 1 7.1-7.1l.6.7.6-.7a5 5 0 0 1 7.1 7.1z" fill="#04352f" opacity=".5" filter="url(#shade)"/></g>
+<path transform="translate(20.0 18.2) scale(3.0)" d="M12 20.5 4.3 12.8a5 5 0 0 1 7.1-7.1l.6.7.6-.7a5 5 0 0 1 7.1 7.1z" fill="url(#heart)" stroke="url(#heart)" stroke-width="1" stroke-linejoin="round"/></svg>

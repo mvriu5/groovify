@@ -1,5 +1,7 @@
 //! Ersatz für das Backend mit erfundenen Daten. Aufruf: `cargo run -- --demo`
 
+use std::{collections::HashMap, time::Duration};
+
 use futures::channel::mpsc::UnboundedSender;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -54,12 +56,95 @@ fn albums() -> Vec<Album> {
     albums
 }
 
+/// Titel einer Ansicht. Eigene Listen merkt sich `Library`, der Rest entsteht aus dem Namen.
+fn contents(view: &View, library: &Library) -> Vec<Track> {
+    match view {
+        View::Home | View::Settings => Vec::new(),
+        View::Liked => library.liked.clone(),
+        View::Playlist(p) => library.lists.get(p.id.as_ref()).cloned().unwrap_or_default(),
+        View::Album(a) => tracks(9, &a.name),
+        View::Search(q) if q.contains("nix") => Vec::new(),
+        View::Search(q) => tracks(30, q),
+    }
+}
+
+#[derive(Default)]
+struct Library {
+    liked: Vec<Track>,
+    lists: HashMap<String, Vec<Track>>,
+    playlists: Vec<Playlist>,
+    /// Schon einmal geöffnete oder vorab geladene Ansichten antworten sofort.
+    cached: Vec<View>,
+    /// Alles, was je in einer Antwort stand, damit `Play` die Titel wiederfindet.
+    known: HashMap<String, Track>,
+    snapshot: u32,
+}
+
+impl Library {
+    fn remember(&mut self, tracks: &[Track]) {
+        self.known.extend(tracks.iter().map(|t| (t.uri.to_string(), t.clone())));
+    }
+
+    fn find(&self, uris: &[String]) -> Vec<Track> {
+        uris.iter().filter_map(|uri| self.known.get(uri).cloned()).collect()
+    }
+
+    /// Neuer Stand einer Playlist nach einer Änderung.
+    fn changed(&mut self, id: &str, name: Option<&str>) -> [Event; 2] {
+        self.snapshot += 1;
+        for playlist in self.playlists.iter_mut().filter(|p| p.id == id) {
+            playlist.snapshot = format!("neu-{}", self.snapshot).into();
+            playlist.total = self.lists.get(id).map_or(0, Vec::len) as u32;
+            if let Some(name) = name {
+                playlist.name = name.to_string().into();
+            }
+        }
+        [Event::Playlists(self.playlists.clone()), Event::PlaylistChanged { id: id.to_string() }]
+    }
+}
+
+/// Antwortet wie das echte Backend: aus dem Cache sofort, sonst langsam und seitenweise.
+/// Suchen nach „nix“ und „fehler“ zeigen die leere Ansicht und die Fehlermeldung.
+async fn open(events: UnboundedSender<Event>, ticket: u64, view: View, tracks: Vec<Track>, cached: bool, found: Vec<Playlist>) {
+    let send = |event| {
+        let _ = events.unbounded_send(event);
+    };
+    let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    if let View::Search(query) = &view {
+        pause(700).await;
+        if query.contains("fehler") {
+            return send(Event::LoadFailed { ticket, message: "Spotify ist gerade nicht erreichbar.".into() });
+        }
+        let empty = query.contains("nix");
+        let albums = if empty { Vec::new() } else { albums() };
+        send(Event::Found { ticket, albums, playlists: if empty { Vec::new() } else { found } });
+    } else if !cached {
+        pause(700).await;
+    } else {
+        pause(15).await;
+    }
+    let total = Some(tracks.len());
+    let page = if cached || tracks.is_empty() { tracks.len().max(1) } else { 50 };
+    let mut start = 0;
+    loop {
+        let part: Vec<Track> = tracks.iter().skip(start).take(page).cloned().collect();
+        let next = start + part.len();
+        let done = next >= tracks.len();
+        send(Event::Tracks { ticket, start, tracks: part, total, done });
+        if done {
+            break;
+        }
+        start = next;
+        pause(400).await;
+    }
+}
+
 pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) {
     let send = |event| {
         let _ = events.unbounded_send(event);
     };
     let names = ["Autobahn bei Nacht", "Küche", "Deep Focus", "Sommer 2026", "Laufen", "Vinyl Digital",
-        "Regentage", "Bass & Beton", "Sonntag", "Neu entdeckt", "Roadtrip", "Akustisch", "Party", "Einschlafen"];
+        "Regentage", "Bass & Beton", "Sonntag", "Eine Playlist mit einem wirklich sehr langen Namen", "Roadtrip", "Akustisch", "Party", "Einschlafen"];
     send(Event::Settings(Settings::default()));
     send(Event::LoggedIn { name: "Mira".into() });
     send(Event::Soloist(Soloist::Ready));
@@ -70,54 +155,61 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
     ];
     send(Event::Devices(devices.clone()));
     send(Event::Volume(0.6));
-    let mut playlists: Vec<Playlist> = names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| Playlist {
-                id: name.to_string().into(),
-                name: name.to_string().into(),
-                owner: if i % 3 == 0 { "Du" } else { "Mira" }.into(),
-                own: i % 3 == 0,
-                snapshot: "1".into(),
-                total: 24,
-                ..Default::default()
-            })
-            .collect();
-    send(Event::Playlists(playlists.clone()));
+    let mut library = Library { liked: tracks(307, "liked"), ..Default::default() };
+    for (i, name) in names.iter().enumerate() {
+        let own = i % 3 == 0;
+        let list = tracks(24 + name.len(), name);
+        library.playlists.push(Playlist {
+            id: name.to_string().into(),
+            name: name.to_string().into(),
+            owner: if own { "Mira" } else { "Jonas Kepler" }.into(),
+            own,
+            snapshot: "1".into(),
+            total: list.len() as u32,
+            ..Default::default()
+        });
+        library.remember(&list);
+        library.lists.insert(name.to_string(), list);
+    }
+    library.remember(&library.liked.clone());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    send(Event::Playlists(library.playlists.clone()));
     send(Event::Albums(albums()));
 
-    let (mut queue, mut current, mut playing, mut position) = (tracks(307, "liked"), 0usize, false, 0u32);
+    let (mut queue, mut current, mut playing, mut position) = (library.liked.clone(), 0usize, false, 0u32);
     let mut started = std::time::Instant::now();
     while let Some(command) = commands.recv().await {
         let elapsed = if playing { started.elapsed().as_millis() as u32 } else { 0 };
         let mut start = None;
         match command {
+            Command::Open { view: View::Home, .. } => {
+                let home = Home { recent: tracks(12, "recent"), top: tracks(10, "top") };
+                library.remember(&home.recent);
+                library.remember(&home.top);
+                let events = events.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    let _ = events.unbounded_send(Event::Home(home));
+                });
+            }
+            Command::Open { view: View::Settings, .. } => {}
             Command::Open { ticket, view } => {
-                if view == View::Home {
-                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                    send(Event::Home(Home { recent: tracks(12, "recent"), top: tracks(10, "top") }));
-                    continue;
-                }
-                let (count, prefix) = match &view {
-                    View::Home | View::Settings => continue,
-                    View::Liked => (307, "liked".to_string()),
-                    View::Playlist(p) => (24 + p.name.len(), p.name.to_string()),
-                    View::Album(a) => (9, a.name.to_string()),
-                    View::Search(q) => (30, q.to_string()),
-                };
-                if let View::Search(_) = view {
-                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                    send(Event::Found { ticket, albums: albums(), playlists: playlists[..4].to_vec() });
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                send(Event::Tracks { ticket, start: 0, tracks: tracks(count, &prefix), total: Some(count), done: true });
+                let list = contents(&view, &library);
+                library.remember(&list);
+                let cached = library.cached.contains(&view);
+                let found = library.playlists[..4.min(library.playlists.len())].to_vec();
+                tokio::spawn(open(events.clone(), ticket, view.clone(), list, cached, found));
+                library.cached.push(view);
+            }
+            Command::Prefetch(view) => library.cached.push(view),
+            Command::ClearCache => {
+                library.cached.clear();
+                send(Event::Notice("Zwischenspeicher geleert.".into()));
             }
             Command::Play { uris, track, .. } => {
-                let prefix = track.as_deref().or(uris.first().map(String::as_str)).unwrap_or("demo:liked:0");
-                let mut parts = prefix.split(':').skip(1);
-                let name = parts.next().unwrap_or("liked").to_string();
-                queue = tracks(307, &name);
-                start = Some(parts.next().and_then(|i| i.parse().ok()).unwrap_or(0));
+                queue = library.find(&uris);
+                let index = track.and_then(|uri| queue.iter().position(|t| t.uri == uri)).unwrap_or(0);
+                start = (!queue.is_empty()).then_some(index);
             }
             Command::Next => start = Some((current + 1) % queue.len()),
             Command::Previous => start = Some(current.saturating_sub(1)),
@@ -134,32 +226,49 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
             }
             Command::Shuffle(on) => send(Event::Shuffle(on)),
             Command::Repeat(repeat) => send(Event::Repeat(repeat)),
-            Command::CheckLiked(uri) => send(Event::Liked { liked: uri.contains("liked"), uri }),
+            Command::CheckLiked(uri) => {
+                send(Event::Liked { liked: library.liked.iter().any(|t| t.uri == uri), uri });
+            }
+            Command::Like { uri, liked } => {
+                library.liked.retain(|t| t.uri != uri);
+                if liked {
+                    let track = library.find(&[uri]);
+                    library.liked.splice(0..0, track);
+                }
+            }
             Command::CreatePlaylist { name, uris } => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                library.snapshot += 1;
                 let playlist = Playlist {
-                    id: format!("neu-{}", playlists.len()).into(),
+                    id: format!("neu-{}", library.snapshot).into(),
                     name: name.into(),
-                    owner: "Du".into(),
+                    owner: "Mira".into(),
                     own: true,
                     total: uris.len() as u32,
                     ..Default::default()
                 };
-                playlists.insert(0, playlist.clone());
-                send(Event::Playlists(playlists.clone()));
+                let list = library.find(&uris);
+                library.lists.insert(playlist.id.to_string(), list);
+                library.playlists.insert(0, playlist.clone());
+                send(Event::Playlists(library.playlists.clone()));
                 send(Event::PlaylistCreated(playlist));
             }
-            Command::RenamePlaylist { id, name } => {
-                for playlist in playlists.iter_mut().filter(|p| p.id == id) {
-                    playlist.name = name.clone().into();
-                }
-                send(Event::Playlists(playlists.clone()));
-            }
+            Command::RenamePlaylist { id, name } => library.changed(&id, Some(&name)).into_iter().for_each(send),
             Command::DeletePlaylist { id } => {
-                playlists.retain(|p| p.id != id);
-                send(Event::Playlists(playlists.clone()));
+                library.playlists.retain(|p| p.id != id);
+                send(Event::Playlists(library.playlists.clone()));
             }
-            Command::AddToPlaylist { .. } => send(Event::Notice("Zur Playlist hinzugefügt.".into())),
-            Command::AddToQueue(_) => send(Event::Notice("Kommt als Nächstes.".into())),
+            Command::AddToPlaylist { id, uris } => {
+                let added = library.find(&uris);
+                library.lists.entry(id.clone()).or_default().extend(added);
+                library.changed(&id, None).into_iter().for_each(send);
+                send(Event::Notice("Zur Playlist hinzugefügt.".into()));
+            }
+            Command::RemoveFromPlaylist { id, uri } => {
+                library.lists.entry(id.clone()).or_default().retain(|t| t.uri != uri);
+                library.changed(&id, None).into_iter().for_each(send);
+            }
+            Command::AddToQueue(_) => send(Event::Notice("Zur Warteschlange hinzugefügt.".into())),
             Command::RefreshDevices => send(Event::Devices(devices.clone())),
             Command::Transfer { device } => {
                 for entry in &mut devices {
