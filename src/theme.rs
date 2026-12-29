@@ -13,6 +13,8 @@ const fn hex(rgb: u32, alpha: f32) -> Rgba {
 
 pub const BACKGROUND: Rgba = hex(0x121213, 1.);
 pub const SIDEBAR: Rgba = hex(0x0c0c0d, 1.);
+/// Menüs und Dialoge.
+pub const PANEL: Rgba = hex(0x202022, 1.);
 pub const TEXT: Rgba = hex(0xf0efed, 1.);
 pub const MUTED: Rgba = hex(0x9b9a97, 1.);
 pub const FAINT: Rgba = hex(0x7d7c79, 1.);
@@ -23,3 +25,7 @@ pub const TRACK: Rgba = hex(0xffffff, 0.14);
 pub const SELECTION: Rgba = hex(0xffffff, 0.2);
 pub const DANGER: Rgba = hex(0xc42b1c, 1.);
 pub const ACCENT: u32 = 0xd8d6d2;
+/// Grundton der Lieblingssongs, passend zu deren Bild.
+pub const LIKED: u32 = 0x2fb98a;
+/// Fehlertexte und löschende Aktionen.
+pub const WARNING: u32 = 0xf0a39a;

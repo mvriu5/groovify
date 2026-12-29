@@ -12,21 +12,27 @@ use futures::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Rgba,
-    Role, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, WindowControlArea,
-    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, svg, uniform_list,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Rgba, Role,
+    ScrollHandle, ScrollStrategy, SharedString, Stateful, Toggled, UniformListScrollHandle, Window, WindowControlArea,
+    anchored, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, svg, uniform_list,
 };
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     input::{InputEvent, TextInput},
-    model::{Album, Command, Event, Playlist, Repeat, Settings, StartView, Track, View, cover_at},
+    model::{Album, Command, Event, Home, Playlist, Repeat, Settings, StartView, Track, View, cover_at},
     theme,
 };
 
+mod home;
 mod library;
+mod menu;
 mod player;
+mod settings;
+mod sidebar;
+mod skeleton;
+mod tracks;
 
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
@@ -60,14 +66,28 @@ pub struct Root {
     tab: Tab,
     playlists: Vec<Playlist>,
     albums: Vec<Album>,
+    /// Erst danach ist eine leere Seitenleiste wirklich leer.
+    playlists_loaded: bool,
+    albums_loaded: bool,
 
     view: View,
     ticket: u64,
     tracks: Vec<Track>,
     /// Gesamtzahl, sobald bekannt. Für Platzhalterzeilen.
     total: Option<usize>,
+    /// Spielzeit aller geladenen Titel.
+    duration: u64,
     found_albums: Vec<Album>,
+    found_playlists: Vec<Playlist>,
+    found_tab: Tab,
+    /// Treffer der vorigen Suche, die bis zur ersten Antwort gedimmt stehen bleiben.
+    stale: bool,
+    stale_found: bool,
+    /// Ansicht vor der Suche, dorthin führt das Leeren des Suchfelds zurück.
+    before_search: Option<View>,
     loading: bool,
+    /// Lädt schon so lange, dass Platzhalter sinnvoll sind.
+    skeletons: bool,
     load_error: Option<SharedString>,
     list_scroll: UniformListScrollHandle,
 
@@ -84,7 +104,9 @@ pub struct Root {
     liked: bool,
     volume: f32,
     before_mute: f32,
+    /// Wirksamer Akzent: die Wahl aus den Einstellungen, sonst `cover_accent`.
     accent: Rgba,
+    cover_accent: Rgba,
 
     drag: Option<(Slider, f32)>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -150,11 +172,20 @@ impl Root {
             tab: Tab::Playlists,
             playlists: Vec::new(),
             albums: Vec::new(),
+            playlists_loaded: false,
+            albums_loaded: false,
             view: View::Home,
             ticket: 0,
             tracks: Vec::new(),
             total: None,
+            duration: 0,
             found_albums: Vec::new(),
+            found_playlists: Vec::new(),
+            found_tab: Tab::Albums,
+            stale: false,
+            stale_found: false,
+            before_search: None,
+            skeletons: false,
             loading: false,
             load_error: None,
             list_scroll: UniformListScrollHandle::new(),
@@ -171,6 +202,7 @@ impl Root {
             volume: 0.6,
             before_mute: 0.6,
             accent: rgb(theme::ACCENT),
+            cover_accent: rgb(theme::ACCENT),
             drag: None,
             seek_bounds: Default::default(),
             volume_bounds: Default::default(),
@@ -200,20 +232,43 @@ impl Root {
             Event::LoggedIn { name } => {
                 self.user = name;
                 self.screen = Screen::Main;
+                self.give_up_waiting(cx);
                 self.open(if self.settings.start == StartView::Liked { View::Liked } else { View::Home }, cx);
             }
-            Event::Settings(settings) => self.settings = settings,
-            Event::Playlists(playlists) => self.playlists = playlists,
-            Event::Albums(albums) => self.albums = albums,
-            Event::Tracks { ticket, start, tracks, total, done } if ticket == self.ticket => {
-                self.tracks.truncate(start);
-                self.tracks.extend(tracks);
-                self.total = total;
-                self.loading = !done;
+            Event::Settings(settings) => {
+                self.settings = settings;
+                self.apply_accent();
             }
-            Event::Found { ticket, albums, .. } if ticket == self.ticket => self.found_albums = albums,
+            Event::Playlists(playlists) => self.set_playlists(playlists, cx),
+            Event::Albums(albums) => {
+                self.albums = albums;
+                self.albums_loaded = true;
+            }
+            Event::Tracks { ticket, start, tracks, total, done } if ticket == self.ticket => {
+                if std::mem::take(&mut self.stale) {
+                    self.tracks.clear();
+                    self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                }
+                merge(&mut self.tracks, start, tracks, done);
+                self.duration = self.tracks.iter().map(|t| t.duration_ms as u64).sum();
+                self.total = total.or(self.total);
+                self.loading = !done;
+                self.load_error = None;
+                if done && self.stale_found {
+                    self.clear_found();
+                }
+            }
+            Event::Found { ticket, albums, playlists } if ticket == self.ticket => {
+                self.stale_found = false;
+                self.found_albums = albums;
+                self.found_playlists = playlists;
+            }
             Event::LoadFailed { ticket, message } if ticket == self.ticket => {
                 self.loading = false;
+                if std::mem::take(&mut self.stale) {
+                    self.tracks.clear();
+                    self.clear_found();
+                }
                 self.load_error = Some(message.into());
             }
             // Antworten auf Ansichten, die schon wieder verlassen wurden.
@@ -257,7 +312,8 @@ impl Root {
             }
             Event::Accent { cover, rgb: color, .. } => {
                 if self.now.as_ref().is_none_or(|now| now.cover == cover) {
-                    self.accent = rgb(color);
+                    self.cover_accent = rgb(color);
+                    self.apply_accent();
                 }
             }
             Event::Notice(message) => self.show_notice(message.into(), cx),
@@ -328,24 +384,78 @@ impl Root {
     }
 
     fn open(&mut self, view: View, cx: &mut Context<Self>) {
-        self.ticket += 1;
-        self.search_run += 1;
-        self.tracks.clear();
-        self.total = None;
-        self.found_albums.clear();
-        self.load_error = None;
-        self.loading = true;
+        let again = same_view(&self.view, &view);
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if again && self.load_error.is_none() {
+            return self.load(view, cx);
+        }
+        self.search_run += 1;
+        if matches!((&self.view, &view), (View::Search(_), View::Search(_))) {
+            self.stale = !self.tracks.is_empty();
+            self.stale_found = !(self.found_albums.is_empty() && self.found_playlists.is_empty());
+        } else {
+            if matches!(view, View::Search(_)) {
+                self.before_search = Some(self.view.clone());
+            }
+            self.stale = false;
+            self.tracks.clear();
+            self.duration = 0;
+            self.clear_found();
+        }
+        self.load(view, cx);
+    }
+
+    /// Fragt die Ansicht an. Was schon da ist, bleibt bis zur Antwort stehen.
+    fn load(&mut self, view: View, cx: &mut Context<Self>) {
+        self.ticket += 1;
+        self.total = None;
+        self.load_error = None;
+        self.loading = view != View::Settings;
+        self.skeletons = false;
         self.send(Command::Open { ticket: self.ticket, view: view.clone() });
         self.view = view;
+        let ticket = self.ticket;
+        // Aus dem Cache kommt die Antwort fast sofort, Platzhalter würden dann nur aufblitzen.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.ticket == ticket && this.loading {
+                    this.skeletons = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    fn clear_found(&mut self) {
+        self.stale_found = false;
+        self.found_albums.clear();
+        self.found_playlists.clear();
+    }
+
+    /// Bleibt die Bibliothek aus, sollen die Platzhalter nicht ewig pulsieren.
+    fn give_up_waiting(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            let _ = this.update(cx, |this, cx| {
+                (this.playlists_loaded, this.albums_loaded) = (true, true);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_accent(&mut self) {
+        self.accent = self.settings.accent.map_or(self.cover_accent, rgb);
     }
 
     fn search_soon(&mut self, cx: &mut Context<Self>) {
         self.search_run += 1;
         let run = self.search_run;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(350)).await;
+            cx.background_executor().timer(Duration::from_millis(200)).await;
             let _ = this.update(cx, |this, cx| {
                 if this.search_run == run {
                     this.search_now(cx);
@@ -353,6 +463,7 @@ impl Root {
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn search_now(&mut self, cx: &mut Context<Self>) {
@@ -362,22 +473,39 @@ impl Root {
         }
     }
 
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_run += 1;
+        self.search.update(cx, |search, cx| search.set_text("", cx));
+        if matches!(self.view, View::Search(_)) {
+            let back = self.before_search.take().unwrap_or(View::Home);
+            self.open(back, cx);
+        }
+        cx.notify();
+    }
+
+    /// Titel der offenen Ansicht. Auf der Startseite ist das, was zuletzt lief.
     fn play(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let Some(first) = self.tracks.first() else { return };
+        match self.view {
+            View::Home => self.play_home(None, cx),
+            _ => self.play_list(&self.tracks, index),
+        }
+        cx.notify();
+    }
+
+    fn play_list(&self, tracks: &[Track], index: Option<usize>) {
+        let Some(first) = tracks.first() else { return };
         let track = match index {
-            Some(index) => self.tracks.get(index).map(|t| t.uri.to_string()),
+            Some(index) => tracks.get(index).map(|t| t.uri.to_string()),
             None if self.shuffle => None,
             None => Some(first.uri.to_string()),
         };
-        let uris = self.tracks.iter().map(|t| t.uri.to_string()).collect();
         self.send(Command::Play {
             view: self.view.clone(),
-            uris,
+            uris: tracks.iter().map(|t| t.uri.to_string()).collect(),
             track,
             shuffle: self.shuffle,
             repeat: self.repeat,
         });
-        cx.notify();
     }
 
     fn play_pause(&mut self, cx: &mut Context<Self>) {
@@ -409,10 +537,8 @@ impl Root {
     }
 
     fn toggle_liked(&mut self, cx: &mut Context<Self>) {
-        if let Some(now) = &self.now {
-            self.liked = !self.liked;
-            self.send(Command::Like { uri: now.uri.to_string(), liked: self.liked });
-            cx.notify();
+        if let Some(now) = self.now.clone() {
+            self.set_liked(now, !self.liked, cx);
         }
     }
 
@@ -455,19 +581,32 @@ impl Root {
         if self.screen != Screen::Main {
             return;
         }
-        let typing = self.search.focus_handle(cx).is_focused(window);
+        // Gilt für jedes Textfeld, auch in Dialogen und in den Einstellungen.
+        let typing = window.context_stack().iter().any(|context| context.contains("TextInput"));
         let ctrl = event.keystroke.modifiers.control;
+        match self.overlay_key(event.keystroke.key.as_str(), window, cx) {
+            Some(true) => return cx.stop_propagation(),
+            Some(false) => return,
+            None => {}
+        }
         match event.keystroke.key.as_str() {
             "k" | "f" if ctrl => {
                 window.focus(&self.search.focus_handle(cx), cx);
                 self.search.update(cx, |search, cx| search.select_everything(cx));
             }
-            "escape" => window.focus(&self.focus, cx),
+            "escape" => {
+                let searching = self.search.focus_handle(cx).is_focused(window);
+                if searching && !self.search.read(cx).text().is_empty() {
+                    self.clear_search(cx);
+                } else {
+                    window.focus(&self.focus, cx);
+                }
+            }
             "space" if !typing => self.play_pause(cx),
             "right" if ctrl && !typing => self.send(Command::Next),
             "left" if ctrl && !typing => self.send(Command::Previous),
-            "up" if ctrl => self.set_volume(self.volume + 0.05, cx),
-            "down" if ctrl => self.set_volume(self.volume - 0.05, cx),
+            "up" if ctrl && !typing => self.set_volume(self.volume + 0.05, cx),
+            "down" if ctrl && !typing => self.set_volume(self.volume - 0.05, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -511,20 +650,7 @@ impl Root {
         cx: &mut Context<Self>,
         action: fn(&mut Self, &mut Context<Self>),
     ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .size_8()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::ACTIVE))
-            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-            .child(glyph(icon, 18., color))
+        round_button(id, label, icon, 18., color).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
     }
 
     fn play_button(&self, id: &'static str, size: f32, playing: bool, color: Rgba) -> Stateful<Div> {
@@ -596,366 +722,6 @@ impl Root {
 
     // ---- Bereiche ------------------------------------------------------
 
-    fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let count = match self.tab {
-            Tab::Playlists => self.playlists.len(),
-            Tab::Albums => self.albums.len(),
-        };
-        let tab = |tab: Tab, id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            let active = self.tab == tab;
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .cursor_pointer()
-                .text_color(if active { theme::TEXT } else { theme::FAINT })
-                .hover(|s| s.text_color(theme::TEXT))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = tab;
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        div()
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme::SIDEBAR)
-            .child(div().h_4().w_full().flex_none().window_control_area(WindowControlArea::Drag))
-            .child(
-                div()
-                    .mx_3()
-                    .h_9()
-                    .px_3()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(theme::HOVER)
-                    .child(glyph("search", 16., theme::FAINT))
-                    .cursor(CursorStyle::IBeam)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            window.focus(&this.search.focus_handle(cx), cx);
-                        }),
-                    )
-                    .child(self.search.clone()),
-            )
-            .child(
-                div().mt_3().px_2().child(
-                    sidebar_row("liked".into(), "Lieblingssongs".into(), self.view == View::Liked)
-                        .on_click(cx.listener(|this, _, _, cx| this.open(View::Liked, cx)))
-                        .child(liked_tile(36., 6.))
-                        .child(sidebar_text("Lieblingssongs".into(), None)),
-                ),
-            )
-            .child(
-                div()
-                    .px_5()
-                    .pt_5()
-                    .pb_2()
-                    .flex()
-                    .gap_4()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(tab(Tab::Playlists, "tab-playlists", "Playlists", cx))
-                    .child(tab(Tab::Albums, "tab-albums", "Alben", cx)),
-            )
-            .child(
-                uniform_list(
-                    if self.tab == Tab::Playlists { "playlists" } else { "albums" },
-                    count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.filter_map(|index| this.render_library_row(index, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1()
-                .min_h_0()
-                .px_2(),
-            )
-    }
-
-    fn render_library_row(&self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (view, id, name, detail, cover_url) = match self.tab {
-            Tab::Playlists => {
-                let p = self.playlists.get(index)?;
-                let detail = (!p.own).then(|| p.owner.clone());
-                (View::Playlist(p.clone()), &p.id, &p.name, detail, &p.cover)
-            }
-            Tab::Albums => {
-                let a = self.albums.get(index)?;
-                (View::Album(a.clone()), &a.id, &a.name, Some(a.artists.clone()), &a.cover)
-            }
-        };
-        let active = match (&self.view, &view) {
-            (View::Playlist(a), View::Playlist(b)) => a.id == b.id,
-            (View::Album(a), View::Album(b)) => a.id == b.id,
-            _ => false,
-        };
-        let row = sidebar_row(ElementId::Name(id.clone()), name.clone(), active)
-            .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
-            .child(cover(cover_url, name, 36., 6.))
-            .child(sidebar_text(name.clone(), detail));
-        Some(row.into_any_element())
-    }
-
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (kind, title, detail, tile) = match &self.view {
-            View::Liked => ("Sammlung", "Lieblingssongs".into(), None, liked_tile(112., 10.)),
-            View::Playlist(p) => {
-                let art = cover(&p.cover_large, &p.name, 112., 10.);
-                ("Playlist", p.name.clone(), Some(p.owner.clone()), art)
-            }
-            View::Album(a) => {
-                let art = cover(&a.cover_large, &a.name, 112., 10.);
-                ("Album", a.name.clone(), Some(a.artists.clone()), art)
-            }
-            View::Search(query) => ("Suche", query.clone(), None, div()),
-            View::Home | View::Settings => return div(),
-        };
-        let is_search = matches!(self.view, View::Search(_));
-        let mut meta: Vec<String> = detail.iter().filter(|d| !d.is_empty()).map(|d| d.to_string()).collect();
-        if !self.tracks.is_empty() && !is_search {
-            let total: u64 = self.tracks.iter().map(|t| t.duration_ms as u64).sum();
-            let more = if self.loading { "+" } else { "" };
-            meta.push(format!("{}{more} Titel", self.tracks.len()));
-            meta.push(long_duration(total));
-        }
-        let here = self.playing && self.now.as_ref().is_some_and(|n| self.tracks.iter().any(|t| t.uri == n.uri));
-        div()
-            .px_6()
-            .pb_5()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_5()
-            .when(!is_search, |s| s.child(tile))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(px(12.)).text_color(theme::MUTED).child(kind))
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .line_height(px(38.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .h_5()
-                            .text_size(px(13.))
-                            .text_color(theme::MUTED)
-                            .truncate()
-                            .child(meta.join("  ·  ")),
-                    ),
-            )
-            .when(!self.tracks.is_empty(), |s| {
-                s.child(self.play_button("play-all", 48., here, self.accent).on_click(cx.listener(
-                    move |this, _, _, cx| if here { this.play_pause(cx) } else { this.play(None, cx) },
-                )))
-            })
-    }
-
-    fn render_found_albums(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .id("found-albums")
-            .px_6()
-            .pb_4()
-            .flex_none()
-            .flex()
-            .gap_4()
-            .overflow_x_scroll()
-            .children(self.found_albums.iter().map(|album| {
-                let view = View::Album(album.clone());
-                div()
-                    .id(ElementId::Name(format!("found-{}", album.id).into()))
-                    .role(Role::Button)
-                    .aria_label(album.name.clone())
-                    .w(px(104.))
-                    .flex_none()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.8))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
-                    .child(cover(&album.cover_large, &album.name, 104., 8.))
-                    .child(div().mt_2().text_size(px(13.)).truncate().child(album.name.clone()))
-                    .child(
-                        div().text_size(px(12.)).text_color(theme::MUTED).truncate().child(album.artists.clone()),
-                    )
-            }))
-    }
-
-    fn render_track(&self, index: usize, wide: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let track = self.tracks.get(index)?;
-        let current = self.now.as_ref().is_some_and(|now| now.uri == track.uri);
-        let in_album = matches!(self.view, View::Album(_));
-        let group = SharedString::from(format!("track-{index}"));
-        let number = div()
-            .id("start")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{} abspielen", track.name)))
-            .relative()
-            .w_8()
-            .h_8()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                if current { this.play_pause(cx) } else { this.play(Some(index), cx) }
-            }))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(if current { self.accent } else { theme::FAINT })
-                    .group_hover(group.clone(), |s| s.invisible())
-                    .map(|s| {
-                        if current && self.playing {
-                            s.child(glyph("volume", 16., self.accent))
-                        } else {
-                            s.child((index + 1).to_string())
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .invisible()
-                    .group_hover(group.clone(), |s| s.visible())
-                    .child(glyph(if current && self.playing { "pause" } else { "play" }, 15., theme::TEXT)),
-            );
-        let album = Album {
-            id: track.album_id.clone(),
-            name: track.album.clone(),
-            artists: track.artists.clone(),
-            cover: track.cover.clone(),
-            cover_large: cover_at(&track.cover, 300),
-        };
-        let row = div()
-            .id(index)
-            .group(group)
-            .h(px(54.))
-            .w_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_3()
-            .rounded_lg()
-            .hover(|s| s.bg(theme::HOVER))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.play(Some(index), cx);
-                }
-            }))
-            .child(number)
-            .when(!in_album, |s| s.child(cover(&track.cover, &track.album, 38., 5.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(if current { self.accent } else { theme::TEXT })
-                            .truncate()
-                            .child(track.name.clone()),
-                    )
-                    .child(
-                        div().text_size(px(12.5)).text_color(theme::MUTED).truncate().child(track.artists.clone()),
-                    ),
-            )
-            .when(wide && !in_album, |s| {
-                s.child(
-                    div().w(relative(0.32)).flex_none().flex().child(
-                        div()
-                            .id("album")
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(theme::MUTED)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::TEXT))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open(View::Album(album.clone()), cx);
-                            }))
-                            .child(track.album.clone()),
-                    ),
-                )
-            })
-            .child(
-                div()
-                    .w_12()
-                    .flex_none()
-                    .text_right()
-                    .text_size(px(13.))
-                    .text_color(theme::FAINT)
-                    .child(clock(track.duration_ms)),
-            );
-        // Die Liste misst Zeilen ohne feste Breite, der Rand gehört deshalb nach außen.
-        Some(div().w_full().px_3().child(row).into_any_element())
-    }
-
-    fn render_content(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let message = match (&self.load_error, self.tracks.is_empty(), self.loading) {
-            (Some(error), _, _) => Some(error.clone()),
-            (None, true, true) => Some("Lädt …".into()),
-            (None, true, false) => Some(match self.view {
-                View::Search(_) => "Dazu gibt es nichts. Versuch es mit weniger Wörtern.".into(),
-                View::Liked => "Titel, die du mit dem Herz markierst, landen hier.".into(),
-                _ => "Hier sind noch keine Titel.".into(),
-            }),
-            _ => None,
-        };
-        let glow = Rgba { a: 0.13, ..self.accent };
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(theme::BACKGROUND.blend(glow), 0.),
-                linear_color_stop(theme::BACKGROUND, 0.45),
-            ))
-            .child(title_bar())
-            .child(self.render_header(cx))
-            .when(!self.found_albums.is_empty(), |s| s.child(self.render_found_albums(cx)))
-            .when_some(message, |s, message| {
-                s.child(div().px_6().py_4().text_size(px(14.)).text_color(theme::MUTED).child(message))
-            })
-            .child(
-                uniform_list(
-                    "tracks",
-                    self.tracks.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range.filter_map(|index| this.render_track(index, wide, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.list_scroll)
-                .flex_1()
-                .min_h_0()
-                .pb_4(),
-            )
-    }
-
     fn render_login(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (error, waiting) = match &self.screen {
             Screen::Login { error, waiting } => (error.clone(), *waiting),
@@ -1008,7 +774,7 @@ impl Root {
                     .child(self.client_id.clone()),
                     )
                     .when_some(error, |s, error| {
-                        s.child(div().text_size(px(13.)).text_color(rgb(0xf0a39a)).child(error))
+                        s.child(div().text_size(px(13.)).text_color(rgb(theme::WARNING)).child(error))
                     })
                     .child(
                         div()
@@ -1062,9 +828,10 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width;
-        let wide = width >= px(960.);
+        let width = f32::from(window.viewport_size().width);
+        let wide = width >= 960.;
         let sidebar = if wide { 256. } else { 212. };
+        let content = width - sidebar;
         div()
             .id("root")
             .track_focus(&self.focus)
@@ -1090,7 +857,7 @@ impl Render for Root {
                         .flex()
                         .child(self.render_sidebar(sidebar, cx))
                         .child(match self.view {
-                            View::Home => self.render_home(wide, cx),
+                            View::Home => self.render_home(content, cx),
                             View::Settings => self.render_settings(cx),
                             _ => self.render_content(wide, cx).into_any_element(),
                         }),
@@ -1118,6 +885,60 @@ impl Render for Root {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ButtonStyle {
+    Primary,
+    Quiet,
+    Danger,
+}
+
+fn text_button(id: &'static str, label: &'static str, style: ButtonStyle) -> Stateful<Div> {
+    let (background, color) = match style {
+        ButtonStyle::Primary => (theme::TEXT, theme::SIDEBAR),
+        ButtonStyle::Quiet => (theme::ACTIVE, theme::TEXT),
+        ButtonStyle::Danger => (theme::DANGER, theme::TEXT),
+    };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(34.))
+        .px_4()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded_lg()
+        .bg(background)
+        .text_size(px(13.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(label)
+}
+
+fn round_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    icon: &'static str,
+    size: f32,
+    color: Rgba,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .size(px(size + 14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::ACTIVE))
+        .child(glyph(icon, size, color))
+}
+
 fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).size(px(size)).flex_none().text_color(color)
 }
@@ -1141,43 +962,40 @@ fn cover(url: &SharedString, seed: &str, size: f32, radius: f32) -> Div {
         })
 }
 
+/// Großes Cover. Das kleine aus der Seitenleiste ist schon geladen und steht bis dahin dort.
+fn large_cover(small: &SharedString, large: &SharedString, seed: &str, size: f32, radius: f32) -> Div {
+    cover(small, seed, size, radius).relative().when(!large.is_empty() && large != small, |s| {
+        s.child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(img(large.clone()).size_full().rounded(px(radius)).object_fit(ObjectFit::Cover)),
+        )
+    })
+}
+
 fn liked_tile(size: f32, radius: f32) -> Div {
-    div()
-        .size(px(size))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius))
-        .bg(theme::ACTIVE)
-        .child(glyph("heart-filled", size * 0.42, theme::TEXT))
+    let picture = if size > 60. { "liked" } else { "liked-small" };
+    div().size(px(size)).flex_none().child(img(picture).size_full().rounded(px(radius)))
 }
 
-fn sidebar_row(id: ElementId, label: SharedString, active: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .h(px(50.))
-        .w_full()
-        .px_2()
-        .flex()
-        .items_center()
-        .gap_3()
-        .rounded_lg()
-        .cursor_pointer()
-        .when(active, |s| s.bg(theme::ACTIVE))
-        .when(!active, |s| s.hover(|s| s.bg(theme::HOVER)))
+/// Setzt neue Titel ab `start` ein. Der Rest dahinter bleibt stehen, bis alles da ist,
+/// damit beim Auffrischen nichts aus der Liste springt.
+fn merge(list: &mut Vec<Track>, start: usize, tracks: Vec<Track>, done: bool) {
+    let start = start.min(list.len());
+    let end = start + tracks.len();
+    list.splice(start..end.min(list.len()), tracks);
+    if done {
+        list.truncate(end);
+    }
 }
 
-fn sidebar_text(name: SharedString, detail: Option<SharedString>) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .child(div().text_size(px(14.)).truncate().child(name))
-        .when_some(detail.filter(|d| !d.is_empty()), |s, detail| {
-            s.child(div().text_size(px(12.)).text_color(theme::FAINT).truncate().child(detail))
-        })
+fn same_view(a: &View, b: &View) -> bool {
+    match (a, b) {
+        (View::Playlist(a), View::Playlist(b)) => a.id == b.id,
+        (View::Album(a), View::Album(b)) => a.id == b.id,
+        _ => a == b,
+    }
 }
 
 fn title_bar() -> impl IntoElement {
@@ -1250,6 +1068,20 @@ fn long_duration(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_keeps_the_tail_until_done() {
+        let list = |names: &[&str]| -> Vec<Track> {
+            names.iter().map(|n| Track { uri: n.to_string().into(), ..Default::default() }).collect()
+        };
+        let mut tracks = list(&["a", "b", "c", "d"]);
+        merge(&mut tracks, 0, list(&["x", "y"]), false);
+        assert_eq!(tracks, list(&["x", "y", "c", "d"]));
+        merge(&mut tracks, 2, list(&["z"]), true);
+        assert_eq!(tracks, list(&["x", "y", "z"]));
+        merge(&mut tracks, 9, list(&["w"]), true);
+        assert_eq!(tracks, list(&["x", "y", "z", "w"]));
+    }
 
     #[test]
     fn formats_durations() {
