@@ -74,6 +74,7 @@ Media keys and the media controls of your system are supported. Double-click a s
 | [api.rs](src/api.rs), [auth.rs](src/auth.rs) | Spotify Web API and OAuth with PKCE |
 | [playback.rs](src/playback.rs), [soloist.rs](src/soloist.rs) | Controls Spotify devices and Soloist |
 | [platform.rs](src/platform.rs) | Differences between Windows and macOS |
+| [place.rs](src/place.rs) | Remembers where the window was |
 | [demo.rs](src/demo.rs) | Made-up data for `--demo` |
 
 Lists open from the cache first and are then compared with Spotify. An unchanged playlist needs no request at all.

@@ -9,6 +9,7 @@ mod demo;
 mod input;
 mod library;
 mod model;
+mod place;
 mod platform;
 mod playback;
 mod soloist;
@@ -19,7 +20,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use futures::{FutureExt, channel::mpsc, future::BoxFuture};
 use gpui::{
-    AppContext as _, AssetSource, TaskExt as _, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
+    AppContext as _, AssetSource, TaskExt as _, SharedString, TitlebarOptions, WindowOptions,
     http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue},
     px, size,
 };
@@ -100,7 +101,8 @@ fn main() {
 
     let (commands, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (event_sender, events) = mpsc::unbounded();
-    if std::env::args().any(|arg| arg == "--demo") {
+    let demo = std::env::args().any(|arg| arg == "--demo");
+    if demo {
         runtime.spawn(demo::run(command_receiver, event_sender));
     } else {
         runtime.spawn(backend::run(http, covers.clone(), command_receiver, event_sender));
@@ -122,9 +124,12 @@ fn main() {
             }
         })
         .detach();
+        let file = place::file(demo);
+        let (display_id, bounds) = place::restore(&file, cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(760.)), cx))),
-            window_min_size: Some(size(px(680.), px(480.))),
+            display_id,
+            window_bounds: Some(bounds),
+            window_min_size: Some(size(px(place::MIN_WIDTH), px(place::MIN_HEIGHT))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Groovify".into()),
                 appears_transparent: true,
@@ -132,8 +137,13 @@ fn main() {
             }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| cx.new(|cx| ui::Root::new(commands, events, window, cx)))
-            .detach_and_log_err(cx);
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| {
+                place::remember(file, window, cx);
+                ui::Root::new(commands, events, window, cx)
+            })
+        })
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
