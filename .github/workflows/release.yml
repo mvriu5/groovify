@@ -62,18 +62,23 @@ jobs:
           sleep 8
           kill -0 "$app" || { echo "::error::Groovify quit right after the start: $(tr '\n' ' ' < demo.log)"; exit 1; }
           if [[ "$RUNNER_OS" == macOS && "$GITHUB_REF_NAME" == mac ]]; then
-            screencapture -x shot.png && sips -Z 1000 -s format jpeg -s formatOptions 45 shot.png --out shot.jpg
-            split -b 45000 shot.jpg part-
-            for part in part-*; do echo "::notice title=$part::$(base64 -i "$part" | tr -d '\n')"; done
+            screencapture -x shot.png && sips -Z 1000 -s format jpeg -s formatOptions 40 shot.png --out shot.jpg
+            split -b 3000 shot.jpg part-
+            n=0
+            for part in part-*; do
+              level=notice; [ $n -ge 9 ] && level=warning; [ $n -ge 18 ] && level=error
+              echo "::$level title=$part::$(base64 -i "$part" | tr -d '\n')"; n=$((n + 1))
+            done
           fi
           kill "$app"
       - name: Package macOS
         if: runner.os == 'macOS'
         run: |
+          trap 'echo "::error::Line $LINENO failed: $BASH_COMMAND"' ERR
           bash packaging/macos.sh "$VERSION"
           sudo installer -pkg dist/Groovify-macOS-ARM64.pkg -target /
           codesign --verify --strict /Applications/Groovify.app
-          cmp target/release/groovify /Applications/Groovify.app/Contents/MacOS/groovify
+          cmp dist/Groovify.app/Contents/MacOS/groovify /Applications/Groovify.app/Contents/MacOS/groovify
           rm -r dist/Groovify.app
       - name: Package Windows
         if: runner.os == 'Windows'
@@ -93,7 +98,7 @@ jobs:
           Start-Process "$dest/unins000.exe" -Wait -ArgumentList $quiet
           if (Test-Path "$dest/groovify.exe") { throw 'The uninstaller left the app behind.' }
           Remove-Item dist/groovify.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Groovify-${{ runner.os }}
           path: dist/*
