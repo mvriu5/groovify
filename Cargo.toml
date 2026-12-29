@@ -25,6 +25,7 @@ tokio-tungstenite = "0.27"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 unicode-segmentation = "1"
 raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [build-dependencies]
 winresource = "0.1"
