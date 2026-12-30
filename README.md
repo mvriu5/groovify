@@ -30,7 +30,7 @@ You need **Spotify Premium** and the Client ID of your own Spotify app:
 
 1. Open the [Spotify dashboard](https://developer.spotify.com/dashboard) and create an app with **Web API** enabled.
 2. Add `http://127.0.0.1:8989/login` as a redirect URI.
-3. Paste the Client ID into Groovify, select **Verbinden** and approve the access in your browser.
+3. Paste the Client ID into Groovify, select **Connect** and approve the access in your browser.
 
 ## Play music
 
@@ -42,7 +42,7 @@ Groovify controls Spotify, the sound comes from a Spotify device. Choose one wit
 To play through Groovify itself, set it up once:
 
 1. Create a key at [developer.spotify.com/dashboard/soloist](https://developer.spotify.com/dashboard/soloist).
-2. In Groovify, open the settings, paste the key under **Dieser PC** (**Dieser Mac** on macOS) and select **Einrichten**. Groovify downloads Soloist from Spotify.
+2. In Groovify, open the settings, paste the key under **This PC** (**This Mac** on macOS) and select **Set up**. Groovify downloads Soloist from Spotify.
 3. Open the Spotify app on the same computer and choose **Groovify** as the device.
 
 When no Spotify session is active, Groovify shows the last song and its cover from the local cache or your Spotify listening history. Press Play to start that song from the beginning.
@@ -97,7 +97,7 @@ A pushed tag such as `v0.1.0` builds, tests and publishes a release.
 
 ## Limitations
 
-- The interface is in German.
+- The interface is available in English only.
 - There is no queue view and no lyrics.
 - Each Soloist version runs for 90 days. Groovify downloads a new one when it expires.
 

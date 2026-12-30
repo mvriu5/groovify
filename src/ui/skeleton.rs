@@ -1,4 +1,4 @@
-//! Platzhalter, solange Inhalte laden. Nur sie sind animiert, im Ruhezustand läuft nichts.
+//! Animate placeholders only while loading. Stay idle otherwise.
 
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use gpui::{Animation, AnimationExt as _, AnyElement, Div, ElementId, prelude::*,
 
 use crate::theme;
 
-/// Lässt `element` sanft pulsieren. `phase` verschiebt den Takt, so läuft eine Welle durch Listen.
+/// Pulse `element` softly. Offset `phase` for a wave across list rows.
 pub fn pulse(id: impl Into<ElementId>, phase: f32, element: Div) -> AnyElement {
     let animation = Animation::new(Duration::from_millis(1700)).repeat_synced().with_max_fps(30.);
     element.with_animation(id, animation, move |s, time| s.opacity(brightness(time - phase))).into_any_element()
@@ -24,12 +24,12 @@ pub fn block(size: f32, radius: f32) -> Div {
     div().size(px(size)).flex_none().rounded(px(radius)).bg(theme::ACTIVE)
 }
 
-/// Breiten wechseln, damit die Zeilen nach Text aussehen und nicht nach Gitter.
+/// Vary widths to mimic text lines.
 fn varied(index: usize, base: f32) -> f32 {
     base * [1., 0.72, 0.88, 0.6, 0.8][index % 5]
 }
 
-/// Zwei Textzeilen untereinander.
+/// Two stacked lines of text.
 pub fn lines(index: usize, width: f32) -> Div {
     div()
         .flex_1()
@@ -41,7 +41,7 @@ pub fn lines(index: usize, width: f32) -> Div {
         .child(bar(varied(index + 2, width * 0.6), 8.))
 }
 
-/// Form einer Titelzeile. Maße wie in `track_row`.
+/// Placeholder matching the dimensions of `track_row`.
 pub fn track(index: usize, height: f32, art: Option<f32>, album: bool) -> AnyElement {
     let row = div()
         .h(px(height))

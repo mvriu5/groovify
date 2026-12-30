@@ -1,11 +1,11 @@
 export function initControls() {
-  const section = document.querySelector<HTMLElement>('#steuerung')!
+  const section = document.querySelector<HTMLElement>('#controls')!
   const demo = section.querySelector<HTMLElement>('.controls-demo')!
   const spectrum = demo.querySelector<HTMLElement>('.controls-spectrum')!
   const track = demo.querySelector<HTMLElement>('.controls-track')!
   const volume = demo.querySelector<HTMLElement>('.controls-volume')!
   const play = demo.querySelector<HTMLElement>('[data-key="Space"]')!
-  const songs = ['Slow Orbit', 'Nachtfahrt', 'Glass Harbor', 'Kupferdraht']
+  const songs = ['Slow Orbit', 'Night Drive', 'Glass Harbor', 'Copper Wire']
   let index = 0
   let level = 65
   let paused = false
@@ -28,8 +28,8 @@ export function initControls() {
 
   function render() {
     track.textContent = (paused ? 'Ⅱ ' : '▶ ') + songs[index]
-    volume.textContent = level + ' %'
-    play.setAttribute('aria-label', paused ? 'Abspielen' : 'Pausieren')
+    volume.textContent = level + '%'
+    play.setAttribute('aria-label', paused ? 'Play' : 'Pause')
     demo.classList.toggle('is-paused', paused)
     spectrum.querySelectorAll("i").forEach((bar, i) => {
       const amplitude = Math.abs(Math.sin(i * .32 + index) * Math.cos(i * .7))

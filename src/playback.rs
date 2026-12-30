@@ -1,4 +1,4 @@
-//! Wiedergabe: steuert Connect-Geräte über die Web-API und den lokalen Soloist.
+//! Control Connect devices through the Web API and local playback through Soloist.
 
 use std::{sync::Arc, time::Duration};
 
@@ -21,10 +21,10 @@ use crate::{
     soloist::{self, Folder, Message, Service, Update, percent},
 };
 
-/// So lange zählt der eigene Befehl mehr als das, was Spotify meldet.
+/// How long local commands take precedence over Spotify reports.
 const HOLD: Duration = Duration::from_millis(1500);
 const VOLUME_GAP: Duration = Duration::from_millis(250);
-/// Mehr Titel nimmt Spotify ohne Kontext nicht zuverlässig an.
+/// Spotify may reject larger batches without a context.
 const WINDOW: usize = 100;
 
 pub async fn run(
@@ -97,12 +97,12 @@ async fn finished(poll: &mut Option<Poll>) -> Option<PollResult> {
     result
 }
 
-/// Was die Oberfläche gerade anzeigt.
+/// Current UI state.
 #[derive(Default)]
 struct Shown {
     track: Option<Track>,
     context: Option<String>,
-    /// `None`: Nach einem Titelwechsel noch nicht gemeldet.
+    /// `None` until reported after a track change.
     playing: Option<bool>,
     position_ms: u32,
     since: Option<Instant>,
@@ -122,13 +122,13 @@ impl Shown {
     }
 }
 
-/// Bis wann gemeldete Werte nach einem eigenen Befehl ignoriert werden.
+/// Ignore reported values until this deadline after a local command.
 #[derive(Default)]
 struct Holds {
     playing: Option<Instant>,
     volume: Option<Instant>,
     modes: Option<Instant>,
-    /// Erwarteter Titel nach `Play`.
+    /// Expected track after `Play`.
     track: Option<(String, Instant)>,
 }
 
@@ -144,7 +144,7 @@ struct Start {
     repeat: Repeat,
 }
 
-/// Weg zur Oberfläche, in Tests ersetzbar.
+/// UI channel, replaceable in tests.
 struct Output {
     send: Box<dyn Fn(Event) + Send + Sync>,
     accent: Box<dyn Fn(SharedString) + Send + Sync>,
@@ -167,7 +167,7 @@ struct Player {
     folder: Option<Folder>,
     service: Option<Service>,
     soloist: Soloist,
-    /// Der eigene Soloist spielt gerade. Dann kommt der Zustand von ihm statt von der Web-API.
+    /// While local Soloist plays, use its state instead of the Web API.
     local_active: bool,
     devices: Vec<Device>,
     shown: Shown,
@@ -177,14 +177,14 @@ struct Player {
 
     poll: Option<Poll>,
     next_poll: Instant,
-    /// Zählt Befehle, damit eine vorher begonnene Abfrage nicht mehr zählt.
+    /// Count commands to invalidate earlier polls.
     epoch: u64,
-    /// So viele schnelle Abfragen folgen noch.
+    /// Remaining quick polls.
     burst: u32,
     errors: u32,
     empty_polls: u32,
     idle_since: Instant,
-    /// Spotify hat die Lieblingssongs als Kontext abgelehnt.
+    /// Spotify rejected Liked Songs as a context.
     no_collection: bool,
 }
 
@@ -257,7 +257,7 @@ impl Player {
         }
     }
 
-    // Anzeige: Ereignisse nur bei Änderungen
+    // Send UI events only on changes.
 
     fn show_track(&mut self, track: Option<Track>) {
         let restored = std::mem::take(&mut self.restored);
@@ -297,7 +297,7 @@ impl Player {
         }
     }
 
-    /// Meldungen ohne Kontext zählen nicht: Den verschweigt Spotify auch mal mitten in einer Liste.
+    /// Ignore missing context because Spotify sometimes omits it mid-list.
     fn show_reported_context(&mut self, context: Option<String>) {
         if let Some(context) = context {
             let liked = context.ends_with(":collection");
@@ -355,7 +355,7 @@ impl Player {
         }
     }
 
-    /// Holt die Oberfläche nach einem Fehlschlag auf den wirklichen Stand zurück.
+    /// Restore actual playback state after a failed command.
     fn show_again(&mut self) {
         self.holds = Holds::default();
         if let Some(playing) = self.shown.playing {
@@ -370,7 +370,7 @@ impl Player {
         }
     }
 
-    // Geräte
+    // Devices
 
     fn active(&self) -> Option<&Device> {
         self.devices.iter().find(|d| d.active && !d.restricted)
@@ -382,7 +382,7 @@ impl Player {
             && (id.is_some_and(|id| id == device.id) || device.name.as_ref() == soloist::NAME);
     }
 
-    /// Nimmt ein einzelnes gemeldetes Gerät in die Liste auf.
+    /// Merge a single reported device into the list.
     fn note_device(&mut self, device: Device) {
         let mut devices = self.devices.clone();
         for other in &mut devices {
@@ -416,9 +416,9 @@ impl Player {
         Ok(())
     }
 
-    /// Sucht das Gerät für den Start, wenn gerade keines aktiv ist.
+    /// Choose a playback target when no device is active.
     async fn pick(&mut self, api: &Account) -> Result<Option<Device>> {
-        // Gleich nach dem Öffnen startet Soloist oft noch.
+        // Soloist may still be starting just after launch.
         let until = Instant::now() + Duration::from_secs(4);
         let mut waited = false;
         for attempt in 0..4 {
@@ -428,7 +428,7 @@ impl Player {
                 let mut changed = false;
                 while matches!(self.soloist, Soloist::Working(_)) {
                     let Ok(update) = timeout_at(until, next_update(&mut self.service)).await else { break };
-                    // Boxen, weil `update` selbst wieder Geräte abfragt.
+                    // Box the future because `update` also queries devices.
                     Box::pin(self.update(update)).await;
                     changed = true;
                 }
@@ -440,7 +440,7 @@ impl Player {
             if self.active().is_some() || !missing || attempt == 3 {
                 break;
             }
-            // Soloist läuft, ist bei Spotify aber noch nicht angekommen.
+            // Soloist is running but Spotify has yet to discover it.
             if attempt == 0 {
                 self.local("activate", json!({}));
             }
@@ -465,7 +465,7 @@ impl Player {
     fn start_soloist(&mut self, key: Option<String>) {
         let Some(folder) = self.folder.clone() else { return };
         let volume = self.shown.volume.or_else(saved_volume).unwrap_or(0.6);
-        self.show_soloist(Soloist::Working("Startet Soloist …".into()));
+        self.show_soloist(Soloist::Working("Starting Soloist…".into()));
         self.service = Some(Service::start(folder, key, volume, self.settings.normalization));
     }
 
@@ -485,7 +485,7 @@ impl Player {
         }
     }
 
-    /// Die Lautheit gilt erst nach einem Neustart. Laufende Musik unterbricht das nicht.
+    /// Apply normalization on restart to avoid interrupting playback.
     async fn restart_if_needed(&mut self) {
         let outdated = self.service.as_ref().is_some_and(|s| s.normalization != self.settings.normalization);
         let playing = self.local_active && self.shown.playing == Some(true);
@@ -498,7 +498,7 @@ impl Player {
 
     async fn update(&mut self, update: Option<Update>) {
         match update {
-            // Der Dienst hat aufgegeben, der letzte Zustand bleibt stehen.
+            // Keep the last known state if the service stops.
             None => {
                 self.service = None;
                 self.disconnected();
@@ -560,7 +560,7 @@ impl Player {
                 self.show_repeat(modes.repeat);
             }
             Message::Error => {
-                self.events.send(Event::Notice("Soloist konnte das nicht ausführen.".into()));
+                self.events.send(Event::Notice("Soloist couldn’t complete the request.".into()));
                 self.show_again();
                 self.local("get_state", json!({}));
             }
@@ -591,7 +591,7 @@ impl Player {
         }
     }
 
-    // Abfragen
+    // Polling
 
     fn poll_soon(&mut self) {
         self.burst = 4;
@@ -601,7 +601,7 @@ impl Player {
     fn start_poll(&mut self) {
         let Some(session) = self.session.clone() else { return };
         if self.local_active {
-            // Kostet nichts und fängt verpasste Meldungen ab.
+            // Catch missed updates at no extra cost.
             self.local("get_state", json!({}));
             self.next_poll = Instant::now() + Duration::from_secs(60);
             return;
@@ -626,7 +626,7 @@ impl Player {
             self.next_poll = Instant::now() + Duration::from_secs(10);
             return;
         };
-        // Überholt, die nächste Abfrage ist schon geplant.
+        // A newer poll is already scheduled.
         if epoch != self.epoch {
             return;
         }
@@ -646,7 +646,7 @@ impl Player {
                     }
                 }
             }
-            // Ohne Hinweis: Das Netz kann kurz weg sein, und bei jedem Versuch zu melden nervt.
+            // Avoid repeated alerts for transient network failures.
             Err(_) => self.errors += 1,
         }
         let delay = self.next_delay();
@@ -665,7 +665,7 @@ impl Player {
     fn apply(&mut self, remote: Option<Remote>) {
         let Some(mut remote) = remote else {
             self.empty_polls += 1;
-            // Beim Gerätewechsel meldet Spotify kurz nichts.
+            // Spotify briefly reports nothing during device transfers.
             if self.empty_polls >= 2 && self.burst <= 1 {
                 if self.shown.track.as_ref().is_some_and(|track| track.uri.starts_with("spotify:track:")) {
                     self.restored = true;
@@ -704,7 +704,7 @@ impl Player {
         }
     }
 
-    // Befehle
+    // Commands
 
     async fn command(&mut self, command: Command) {
         match command {
@@ -719,7 +719,7 @@ impl Player {
             _ => {}
         }
         let Some(account) = self.account() else {
-            return self.events.send(Event::Notice("Nicht angemeldet.".into()));
+            return self.events.send(Event::Notice("Signed out.".into()));
         };
         let refresh = matches!(command, Command::RefreshDevices);
         if !refresh {
@@ -729,7 +729,7 @@ impl Player {
             self.show_again();
             self.events.send(if device_gone(&error) { Event::NeedsDevice } else { Event::Notice(explain(&error)) });
         }
-        // Erst ab jetzt kann Spotify den neuen Stand kennen.
+        // Spotify can only know the new state from this point onward.
         if !refresh {
             self.poll_soon();
         }
@@ -770,7 +770,7 @@ impl Player {
                     self.local("pause", json!({}));
                 } else {
                     match api.call(Method::PUT, "/me/player/pause", &[], None).await {
-                        // Nirgends aktiv heißt auch: Es läuft nichts.
+                        // No active device means no playback.
                         Err(error) if device_gone(&error) => {}
                         result => ignore_refusal(result)?,
                     }
@@ -811,7 +811,7 @@ impl Player {
             Command::Repeat(repeat) => {
                 self.holds.modes = hold;
                 if local {
-                    // Die Reihenfolge gibt Spotify vor.
+                    // Spotify determines the order.
                     let (track, context) = ("set_repeat_track", "set_repeat_context");
                     let steps = match repeat {
                         Repeat::Off => [(track, false), (context, false)],
@@ -832,11 +832,11 @@ impl Player {
                 } else {
                     api.call(Method::POST, "/me/player/queue", &[("uri", &uri)], None).await?;
                 }
-                self.events.send(Event::Notice("Kommt als Nächstes.".into()));
+                self.events.send(Event::Notice("Playing next.".into()));
             }
             Command::RefreshDevices => {
                 let result = self.fetch_devices(account).await;
-                // Auch ohne Änderung melden, die Oberfläche wartet darauf.
+                // Report even unchanged values because the UI is waiting.
                 self.events.send(Event::Devices(self.devices.clone()));
                 result?;
             }
@@ -845,7 +845,7 @@ impl Player {
                 self.transfer(account, &device, play).await?;
                 self.fetch_after_transfer(account, &device).await;
             }
-            // Den Rest erledigt das Backend.
+            // The backend handles the rest.
             _ => {}
         }
         Ok(())
@@ -862,7 +862,7 @@ impl Player {
         Ok(())
     }
 
-    /// Spotify braucht einen Moment, bis die Liste das neue Gerät als aktiv führt.
+    /// Spotify takes a moment to mark the new device active.
     async fn fetch_after_transfer(&mut self, account: &Account, device: &str) {
         sleep(Duration::from_millis(300)).await;
         if self.fetch_devices(account).await.is_ok() && self.devices.iter().any(|d| d.id == device && !d.active) {
@@ -870,7 +870,7 @@ impl Player {
         }
     }
 
-    /// Setzt auf einem passenden Gerät fort, obwohl gerade keines aktiv ist.
+    /// Resume on a suitable device when none is active.
     async fn wake(&mut self, account: &Account) -> Result<()> {
         let Some(device) = self.pick(account).await? else {
             self.events.send(Event::NeedsDevice);
@@ -888,7 +888,7 @@ impl Player {
     async fn play(&mut self, account: &Account, start: Start) -> Result<()> {
         let track = start.first();
         if track.is_none() && context(&start.view, &account.me).is_none() {
-            self.events.send(Event::Notice("Hier gibt es nichts abzuspielen.".into()));
+            self.events.send(Event::Notice("Nothing to play here.".into()));
             return Ok(());
         }
         let mut device = match self.active().cloned() {
@@ -903,7 +903,7 @@ impl Player {
                         let gone = target.id.clone();
                         self.local_active &= !target.local;
                         self.pick(account).await?;
-                        // Steht es noch in der Liste, war es nur kurz nicht erreichbar.
+                        // A listed device was only temporarily unreachable.
                         device = self.devices.iter().find(|d| d.id == gone).or(choose(&self.devices)).cloned();
                     }
                 }
@@ -952,7 +952,7 @@ impl Player {
                 result => return result.map(drop),
             }
         }
-        // Aus der Seitenleiste gestartet, sind die Titel noch nicht geladen.
+        // Playback started from the sidebar before tracks loaded.
         let loaded = if start.uris.is_empty() { liked_uris(&account.api).await? } else { Vec::new() };
         let uris = if start.uris.is_empty() { &loaded } else { &start.uris };
         let (uris, position) = window(uris, track, start.shuffle);
@@ -961,7 +961,7 @@ impl Player {
         Ok(())
     }
 
-    /// Ein frisch geweckter Lautsprecher kennt die gewünschten Modi noch nicht.
+    /// A newly awakened speaker needs the requested playback modes.
     async fn set_modes(&mut self, account: &Account, device: &str, shuffle: bool, repeat: Repeat) {
         self.holds.modes = Some(Instant::now() + HOLD);
         let calls = [
@@ -970,7 +970,7 @@ impl Player {
         ];
         for (path, state, known) in calls {
             if !known {
-                // Schlägt das fehl, zeigt die nächste Abfrage den wirklichen Stand.
+                // On failure the next poll restores the actual state.
                 let _ = account.api.call(Method::PUT, path, &[("state", state), ("device_id", device)], None).await;
             }
         }
@@ -989,18 +989,18 @@ impl Player {
             && let Some(device) = self.active().filter(|d| d.volume.is_some()).map(|d| d.id.clone())
         {
             self.epoch += 1;
-            // Die laufende Abfrage zählt nicht mehr, also neu planen.
+            // Reschedule the invalidated poll.
             self.next_poll = self.next_poll.max(Instant::now() + HOLD);
             let query = [("volume_percent", &*level.to_string())];
             let result = account.api.call(Method::PUT, "/me/player/volume", &query, None).await;
             if let Err(error) = result
                 && error.downcast_ref::<ApiError>().is_some_and(|e| e.status == 403)
             {
-                // Merken, damit beim Ziehen nicht jeder Schritt einen Hinweis auslöst.
+                // Remember this to avoid an alert on every drag step.
                 let mut devices = self.devices.clone();
                 devices.iter_mut().filter(|d| d.id == device).for_each(|d| d.volume = None);
                 self.show_devices(devices);
-                let text = "Die Lautstärke lässt sich auf diesem Gerät nicht ändern.";
+                let text = "This device doesn’t support volume control.";
                 self.events.send(Event::Notice(text.into()));
             }
         }
@@ -1010,7 +1010,7 @@ impl Player {
     async fn setup(&mut self, key: String) {
         let key = key.trim().to_string();
         if !soloist::valid_key(&key) {
-            self.events.send(Event::Notice("Das sieht nicht nach einem Schlüssel aus.".into()));
+            self.events.send(Event::Notice("That doesn’t look like a valid key.".into()));
             return self.show_soloist(self.soloist.clone());
         }
         self.stop_soloist().await;
@@ -1032,7 +1032,7 @@ impl Player {
 }
 
 impl Start {
-    /// Mit welchem Titel es losgeht. Zufällig, wenn gemischt und nichts ausgewählt ist.
+    /// Initial track. Choose randomly when shuffling without a selection.
     fn first(&self) -> Option<String> {
         match &self.track {
             Some(track) => Some(track.clone()),
@@ -1042,7 +1042,7 @@ impl Start {
     }
 }
 
-/// Die Lautstärke, die das Backend zuletzt gespeichert hat.
+/// Last volume saved by the backend.
 fn saved_volume() -> Option<f32> {
     let path = std::env::home_dir()?.join(".groovify").join("config.json");
     let config: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -1053,7 +1053,7 @@ fn poll_delay(errors: u32, burst: bool, left_ms: Option<u32>, idle: Duration) ->
     match left_ms {
         _ if errors > 0 => Duration::from_secs((5 << errors.min(5)).min(120)),
         _ if burst => Duration::from_secs(1),
-        // Kurz nach dem Titelende nachsehen, was als Nächstes läuft.
+        // Check the next track shortly after this one ends.
         Some(left) if left > 0 => Duration::from_millis((left as u64 + 400).clamp(1000, 3000)),
         Some(_) => Duration::from_secs(3),
         None if idle > Duration::from_secs(300) => Duration::from_secs(30),
@@ -1082,7 +1082,7 @@ fn context(view: &View, me: &str) -> Option<String> {
     }
 }
 
-/// Höchstens 100 Titel ab dem gewünschten und dessen Stelle darin. Gemischt sind es zufällige.
+/// Up to 100 tracks including the requested track and its index. Sample randomly on shuffle.
 fn window<'a>(uris: &'a [String], track: Option<&'a str>, shuffle: bool) -> (Vec<&'a str>, usize) {
     let all = || uris.iter().map(String::as_str);
     if uris.len() > WINDOW && shuffle {
@@ -1090,7 +1090,7 @@ fn window<'a>(uris: &'a [String], track: Option<&'a str>, shuffle: bool) -> (Vec
         return (track.into_iter().chain(others).collect(), 0);
     }
     match track.map(|track| (track, all().position(|uri| uri == track))) {
-        // Noch nicht geladen, dann eben nur dieser Titel.
+        // Use just this track while the list loads.
         Some((track, None)) => (vec![track], 0),
         found => {
             let index = found.and_then(|(_, index)| index).unwrap_or(0);
@@ -1100,7 +1100,7 @@ fn window<'a>(uris: &'a [String], track: Option<&'a str>, shuffle: bool) -> (Vec
     }
 }
 
-/// Aktives Gerät, sonst dieser PC, sonst das erste, das Befehle annimmt.
+/// Prefer the active device, then this computer, then the first controllable device.
 fn choose(devices: &[Device]) -> Option<&Device> {
     let usable = || devices.iter().filter(|d| !d.restricted);
     usable().find(|d| d.active).or(usable().find(|d| d.local)).or(usable().next())
@@ -1124,7 +1124,7 @@ fn context_refused(error: &anyhow::Error) -> bool {
     })
 }
 
-/// Pausieren, was schon pausiert ist, lehnt Spotify mit 403 ab. Das Ziel ist trotzdem erreicht.
+/// Spotify returns 403 when already paused, but the desired state is satisfied.
 fn ignore_refusal(result: Result<Value>) -> Result<()> {
     match result {
         Err(error)
@@ -1140,11 +1140,11 @@ fn ignore_refusal(result: Result<Value>) -> Result<()> {
 
 fn explain(error: &anyhow::Error) -> String {
     match error.downcast_ref::<ApiError>() {
-        Some(e) if e.reason == "PREMIUM_REQUIRED" => "Dafür brauchst du Spotify Premium.".into(),
-        Some(e) if e.status == 403 && e.message.contains("scope") => "Melde dich bitte einmal neu an.".into(),
-        Some(e) if e.status == 403 => "Das geht gerade nicht.".into(),
-        Some(e) if e.status >= 500 => "Spotify hat gerade ein Problem. Versuch es gleich noch einmal.".into(),
-        None if error.is::<reqwest::Error>() => "Keine Verbindung zu Spotify.".into(),
+        Some(e) if e.reason == "PREMIUM_REQUIRED" => "Spotify Premium is required.".into(),
+        Some(e) if e.status == 403 && e.message.contains("scope") => "Please sign in again.".into(),
+        Some(e) if e.status == 403 => "This action is currently unavailable.".into(),
+        Some(e) if e.status >= 500 => "Spotify is having trouble. Please try again shortly.".into(),
+        None if error.is::<reqwest::Error>() => "Can’t connect to Spotify.".into(),
         _ => error.to_string(),
     }
 }
@@ -1159,7 +1159,7 @@ struct Remote {
     repeat: Repeat,
 }
 
-/// `None`: Es läuft nirgends etwas.
+/// `None` means no device is playing.
 fn player_idle(player: &Value) -> bool {
     !player["device"].is_object() || (player["item"].is_null() && player["is_playing"] == false)
 }
@@ -1173,7 +1173,7 @@ fn parse_player(player: &Value) -> Option<Remote> {
         Some("track") => Repeat::One,
         _ => Repeat::Off,
     };
-    // Während des Abspielens gilt das Gerät immer als aktiv.
+    // Treat a playing device as active.
     let device = Device { active: true, ..parse_device(&player["device"]) };
     Some(Remote {
         device,
@@ -1216,10 +1216,10 @@ fn parse_device(device: &Value) -> Device {
     };
     let id = device["id"].as_str().unwrap_or_default().to_string();
     Device {
-        // Ohne ID lässt sich ein Gerät nicht ansprechen.
+        // Devices without IDs cannot be addressed.
         restricted: device["is_restricted"] == true || id.is_empty(),
         id,
-        name: device["name"].as_str().unwrap_or("Unbekanntes Gerät").to_string().into(),
+        name: device["name"].as_str().unwrap_or("Unknown device").to_string().into(),
         kind,
         active: device["is_active"] == true,
         local: false,
@@ -1237,7 +1237,7 @@ mod tests {
 
     fn player() -> Value {
         json!({
-            "device": {"id": "d1", "is_active": true, "is_restricted": false, "name": "Handy", "type": "Smartphone",
+            "device": {"id": "d1", "is_active": true, "is_restricted": false, "name": "Phone", "type": "Smartphone",
                 "volume_percent": 35, "supports_volume": true},
             "progress_ms": 1234, "is_playing": true, "repeat_state": "context", "shuffle_state": true,
             "item": {"type": "track", "uri": "spotify:track:1", "name": "A", "duration_ms": 200000,
@@ -1276,10 +1276,10 @@ mod tests {
     #[test]
     fn parses_episodes_and_ads() {
         let mut value = player();
-        value["item"] = json!({"type": "episode", "uri": "spotify:episode:1", "name": "Folge", "duration_ms": 5,
-            "show": {"name": "Sendung"}, "images": [{"url": "l", "width": 640}, {"url": "s", "width": 64}]});
+        value["item"] = json!({"type": "episode", "uri": "spotify:episode:1", "name": "Episode", "duration_ms": 5,
+            "show": {"name": "Show"}, "images": [{"url": "l", "width": 640}, {"url": "s", "width": 64}]});
         let track = parse_player(&value).unwrap().track.unwrap();
-        assert_eq!((track.name.as_ref(), track.artists.as_ref(), track.cover.as_ref()), ("Folge", "Sendung", "s"));
+        assert_eq!((track.name.as_ref(), track.artists.as_ref(), track.cover.as_ref()), ("Episode", "Show", "s"));
         value["item"] = Value::Null;
         assert!(parse_player(&value).unwrap().track.is_none());
         value["is_playing"] = json!(false);
@@ -1291,7 +1291,7 @@ mod tests {
         let devices = parse_devices(&json!({"devices": [
             {"id": "a", "name": "TV", "type": "TV", "is_active": false, "is_restricted": false,
                 "volume_percent": 50, "supports_volume": false},
-            {"id": null, "name": "Box", "type": "Speaker", "is_active": true, "is_restricted": false}
+            {"id": null, "name": "Speakers", "type": "Speaker", "is_active": true, "is_restricted": false}
         ]}));
         assert_eq!((devices[0].kind, devices[0].volume), (DeviceKind::Tv, None));
         assert!(devices[1].restricted && devices[1].active);
@@ -1316,13 +1316,13 @@ mod tests {
         let uris: Vec<_> = (0..250).map(|i| format!("t{i}")).collect();
         let (part, at) = window(&uris, Some("t120"), false);
         assert_eq!((part.len(), part[0], at), (100, "t120", 0));
-        // Am Ende rutscht der Ausschnitt zurück, damit „Zurück“ noch geht.
+        // Shift the window back near the end so Previous still works.
         let (part, at) = window(&uris, Some("t240"), false);
         assert_eq!((part.len(), part[at]), (100, "t240"));
-        // Kurze Listen bleiben ganz.
+        // Keep short lists intact.
         let (part, at) = window(&uris[..30], Some("t7"), false);
         assert_eq!((part.len(), part[at]), (30, "t7"));
-        assert_eq!(window(&uris, Some("neu"), false), (vec!["neu"], 0));
+        assert_eq!(window(&uris, Some("new"), false), (vec!["new"], 0));
         assert_eq!(window(&[], None, false), (vec![], 0));
 
         let (part, at) = window(&uris, Some("t120"), true);
@@ -1437,7 +1437,7 @@ mod tests {
         player.apply(parse_player(&self::player()));
         assert_eq!(drain(), [""; 0]);
 
-        // Veraltete Meldung kurz nach dem eigenen Pausieren.
+        // Stale report just after a local pause.
         player.show_playing(false, 1300);
         player.holds.playing = Some(Instant::now() + HOLD);
         assert_eq!(drain(), ["Paused"]);
@@ -1447,7 +1447,7 @@ mod tests {
         player.apply(parse_player(&self::player()));
         assert_eq!(drain(), ["Playing"]);
 
-        // Nach `Play` zählt der alte Titel nicht mehr.
+        // Ignore the old track after `Play`.
         player.started(Some("spotify:track:9".into()));
         let mut next = self::player();
         next["progress_ms"] = json!(90_000);
@@ -1457,7 +1457,7 @@ mod tests {
         player.apply(parse_player(&next));
         assert_eq!(drain(), ["NowPlaying", "Playing"]);
 
-        // Eine einzelne leere Antwort räumt noch nichts weg.
+        // Keep the current state after a single empty response.
         player.apply(None);
         assert_eq!(drain(), [""; 0]);
         player.apply(None);
@@ -1475,7 +1475,7 @@ mod tests {
         assert!(player.local_active && player.active().is_some_and(|d| d.id == "pc"));
         assert!(matches!(events.try_recv(), Ok(Event::Devices(_))));
 
-        // Ohne Anmeldung bei der Web-API zeigt die Oberfläche nichts an.
+        // Show nothing until signed in to the Web API.
         let track = Track { uri: "spotify:track:1".into(), name: "A".into(), ..Track::default() };
         player.message(Message::Track(Some(track.clone()))).await;
         assert!(events.try_recv().is_err());

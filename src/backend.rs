@@ -1,4 +1,4 @@
-//! Verbindet Oberfläche, Web-API und Wiedergabe. Läuft in einer eigenen Tokio-Laufzeit.
+//! Connect the UI, Web API and playback on a dedicated Tokio runtime.
 
 use std::{
     path::PathBuf,
@@ -40,7 +40,7 @@ impl Events {
         let _ = self.sender.unbounded_send(event);
     }
 
-    /// Ermittelt die Akzentfarbe zum Cover im Hintergrund.
+    /// Extract the cover accent color in the background.
     pub fn accent(&self, cover: SharedString) {
         let this = self.clone();
         tokio::spawn(async move {
@@ -82,8 +82,8 @@ impl Config {
     }
 
     fn save(&self) -> Result<()> {
-        let path = Self::path().context("Kein Benutzerordner")?;
-        std::fs::create_dir_all(path.parent().context("Kein Ordner")?)?;
+        let path = Self::path().context("No home directory")?;
+        std::fs::create_dir_all(path.parent().context("No directory")?)?;
         Ok(std::fs::write(path, serde_json::to_vec_pretty(self)?)?)
     }
 }
@@ -93,7 +93,7 @@ pub struct Account {
     pub me: String,
 }
 
-/// Wem der Cache gehört. Damit ist die App beim Start sofort benutzbar.
+/// Cache owner, so the app can show cached data immediately at startup.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Identity {
     me: String,
@@ -105,7 +105,7 @@ struct Backend {
     cache: Option<PathBuf>,
     session: RwLock<Option<Arc<Session>>>,
     account: watch::Sender<Option<Arc<Session>>>,
-    /// Ladevorgang der geöffneten Ansicht. Die nächste Ansicht bricht ihn ab.
+    /// Current view load. Opening another view cancels it.
     open: Mutex<Option<AbortHandle>>,
 }
 
@@ -120,11 +120,11 @@ pub async fn run(
     events.send(Event::Settings(config.settings.clone()));
     events.send(Event::Volume(config.volume));
     let (settings, settings_seen) = watch::channel(config.settings.clone());
-    // Die Wiedergabe läuft als eigene Aufgabe, damit ihre Befehle in Reihenfolge bleiben.
+    // A dedicated task keeps playback commands in order.
     let (playback, playback_commands) = tokio::sync::mpsc::unbounded_channel();
     let (backend, account_seen) = Backend::new(events.clone(), cache::root());
     tokio::spawn(playback::run(events.clone(), playback_commands, account_seen, settings_seen));
-    // Änderungen an der Bibliothek ebenso, sonst könnte schnelles Hin und Her falsch enden.
+    // Serialize library changes too so rapid toggles leave the correct state.
     let (edits, mut edit_commands) = tokio::sync::mpsc::unbounded_channel();
     let editor = backend.clone();
     tokio::spawn(async move {
@@ -211,9 +211,9 @@ pub async fn run(
                 tokio::spawn(async move {
                     let session = backend.session().ok();
                     match backend.clear_cache(session).await {
-                        Ok(()) => backend.events.send(Event::Notice("Zwischenspeicher geleert.".into())),
+                        Ok(()) => backend.events.send(Event::Notice("Cache cleared.".into())),
                         Err(_) => backend.events.send(Event::Notice(
-                            "Der Zwischenspeicher ließ sich nicht ganz leeren.".into(),
+                            "Some cache files couldn’t be deleted.".into(),
                         )),
                     }
                 });
@@ -232,7 +232,7 @@ impl Backend {
         (Arc::new(backend), account_seen)
     }
 
-    /// `stored`: Die Anmeldung stammt vom letzten Mal, der Cache gehört also sicher dazu.
+    /// `stored` means the previous session owns the cache.
     async fn connect(self: Arc<Self>, api: Api, client_id: String, stored: bool) {
         let store = Store::new(self.cache.clone());
         let known: Option<Identity> = store.read("identity").await;
@@ -265,8 +265,7 @@ impl Backend {
         session.refresh_library().await;
     }
 
-    /// Prüft die Anmeldung. Beim Autostart ist das Netz oft noch nicht da, deshalb mehrere Versuche.
-    /// Mit `patient` gibt nur eine Ablehnung auf, denn ohne Netz hilft auch neues Anmelden nicht.
+    /// Retry while the network comes up at startup. With `patient`, only explicit rejection ends the session.
     async fn identify(&self, api: &Api, patient: bool) -> Result<Identity> {
         let mut attempt = 0;
         loop {
@@ -290,7 +289,7 @@ impl Backend {
         }
     }
 
-    /// Zeigt sofort, was der Cache kennt.
+    /// Show cached data immediately.
     async fn start(&self, api: Api, store: Store, identity: &Identity) -> Arc<Session> {
         let account = Arc::new(Account { api, me: identity.me.clone() });
         let session = Session::new(account, self.events.clone(), store);
@@ -327,7 +326,7 @@ impl Backend {
     }
 
     fn session(&self) -> Result<Arc<Session>> {
-        self.session.read().unwrap().clone().context("Nicht angemeldet.")
+        self.session.read().unwrap().clone().context("Signed out.")
     }
 
     fn open(&self, ticket: u64, view: View) {
@@ -357,8 +356,8 @@ mod tests {
     async fn shows_cached_library_before_the_network_and_drops_it_on_rejection() {
         let temp = Temp::new("connect");
         let online = server(|_, path, _| match path {
-            "/me" => (200, json!({"id": "me", "display_name": "Ich"})),
-            "/me/playlists" => (200, json!({"total": 1, "items": [{"id": "p", "name": "Küche", "owner": {"id": "me"}}]})),
+            "/me" => (200, json!({"id": "me", "display_name": "Me"})),
+            "/me/playlists" => (200, json!({"total": 1, "items": [{"id": "p", "name": "Kitchen", "owner": {"id": "me"}}]})),
             _ => (200, json!({"total": 0, "items": []})),
         })
         .await;
@@ -368,10 +367,10 @@ mod tests {
         let (backend, account) = Backend::new(events_out, Some(temp.0.clone()));
         backend.clone().connect(Api::mock(online.url.clone()), "c".into(), true).await;
         let seen = drain(&mut events);
-        assert!(matches!(&seen[0], Event::LoggedIn { name } if name == "Ich"), "{seen:?}");
+        assert!(matches!(&seen[0], Event::LoggedIn { name } if name == "Me"), "{seen:?}");
         assert!(seen.iter().any(|e| matches!(e, Event::Playlists(p) if p[0].own)));
 
-        // Zweiter Start, das Token gilt nicht mehr: erst der Cache, dann die Anmeldung.
+        // Second launch with an expired token. Show cached data before requesting sign-in.
         let rejecting = server(|_, _, _| (403, json!({}))).await;
         backend.clone().connect(Api::mock(rejecting.url.clone()), "c".into(), true).await;
         let seen = drain(&mut events);
@@ -382,9 +381,9 @@ mod tests {
         assert!(shown < logged_in && logged_in < rejected && rejected == seen.len() - 1, "{seen:?}");
         assert!(backend.session().is_err() && account.borrow().is_none());
 
-        // Ein anderes Konto darf den alten Cache nicht sehen.
+        // Other accounts must never see the previous cache.
         let other = server(|_, path, _| match path {
-            "/me" => (200, json!({"id": "du", "display_name": "Du"})),
+            "/me" => (200, json!({"id": "you", "display_name": "You"})),
             _ => (500, json!({})),
         })
         .await;

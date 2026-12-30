@@ -1,4 +1,4 @@
-//! Startseite: Schnellzugriff, zuletzt und oft Gehörtes.
+//! Home shortcuts, recently played tracks and favorites.
 
 use super::*;
 use crate::platform::local_hour;
@@ -7,7 +7,7 @@ use tracks::{Place, album_of};
 const GAP: f32 = 16.;
 
 impl Root {
-    /// Spielt von der Startseite aus: `top` ab dem Index oder, ohne Index, das zuletzt Gehörte.
+    /// Play `top` from the given index or recent tracks when no index is supplied.
     pub(super) fn play_home(&mut self, top: Option<usize>, cx: &mut Context<Self>) {
         let home = &self.library.home;
         let list = if top.is_some() || home.recent.is_empty() { &home.top } else { &home.recent };
@@ -50,7 +50,7 @@ impl Root {
                         let (columns, size) = columns(inner, 124., 8);
                         let (_, half) = top_columns(inner);
                         let art = if self.settings.compact { 30. } else { 38. };
-                        s.child(section("Zuletzt gehört", None))
+                        s.child(section("Recently played", None))
                             .child(
                                 div()
                                     .px_6()
@@ -58,7 +58,7 @@ impl Root {
                                     .gap(px(GAP))
                                     .children((0..columns).map(|index| skeleton::card(index, size))),
                             )
-                            .child(section("Oft gehört", None))
+                            .child(section("On repeat", None))
                             .child(div().px_3().flex().flex_wrap().children((0..8).map(|index| {
                                 div().w(px(half)).child(skeleton::track(index, self.row_height(), Some(art), false))
                             })))
@@ -66,7 +66,7 @@ impl Root {
                     .when(!state.recent_albums.is_empty(), |s| s.child(self.render_recent(inner, cx)))
                     .when(!state.home.top.is_empty(), |s| {
                         let (_, half) = top_columns(inner);
-                        s.child(section("Oft gehört", None)).child(div().px_3().flex().flex_wrap().children(
+                        s.child(section("On repeat", None)).child(div().px_3().flex().flex_wrap().children(
                             state.home.top.iter().enumerate().map(|(index, track)| {
                                 div().w(px(half)).child(self.track_row(track, index, Place::Top, cx))
                             }),
@@ -79,7 +79,7 @@ impl Root {
                                 .pt_6()
                                 .text_size(px(14.))
                                 .text_color(theme::MUTED)
-                                .child("Sobald du etwas gehört hast, findest du es hier wieder."),
+                                .child("Listen to a song to see it here."),
                         )
                     }),
             )
@@ -115,7 +115,7 @@ impl Root {
                     div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(name),
                 )
         };
-        let liked = tile("quick-liked".into(), "Lieblingssongs".into(), liked_tile(56., 8.), View::Liked, cx);
+        let liked = tile("quick-liked".into(), "Liked Songs".into(), liked_tile(56., 8.), View::Liked, cx);
         let playlists: Vec<_> = self
             .playlists
             .iter()
@@ -134,7 +134,7 @@ impl Root {
         let more = state.recent_albums.len() > columns;
         let shown = if state.all_recent { usize::MAX } else { columns };
         let toggle = more.then(|| {
-            let label = if state.all_recent { "Weniger" } else { "Alle anzeigen" };
+            let label = if state.all_recent { "Show less" } else { "Show all" };
             div()
                 .id("all-recent")
                 .role(Role::Button)
@@ -157,7 +157,7 @@ impl Root {
             .map(|album| self.album_card("recent", album, size, cx))
             .collect();
         div()
-            .child(section("Zuletzt gehört", toggle))
+            .child(section("Recently played", toggle))
             .child(div().px_6().flex().flex_wrap().gap(px(GAP)).children(cards))
     }
 }
@@ -174,7 +174,7 @@ fn section(title: &'static str, action: Option<AnyElement>) -> impl IntoElement 
         .children(action)
 }
 
-/// Wie viele Karten nebeneinander passen und wie breit jede dann ist.
+/// Number of cards per row and resulting card width.
 fn columns(inner: f32, min: f32, most: usize) -> (usize, f32) {
     let count = (((inner + GAP) / (min + GAP)) as usize).clamp(2, most);
     (count, ((inner - GAP * (count - 1) as f32) / count as f32).floor())
@@ -185,7 +185,7 @@ fn top_columns(inner: f32) -> (usize, f32) {
     (count, ((inner + 24.) / count as f32).floor())
 }
 
-/// Alben der zuletzt gehörten Titel ohne Wiederholung.
+/// Distinct albums from recent tracks.
 pub(super) fn recent_albums(recent: &[Track]) -> Vec<Album> {
     let mut albums: Vec<Album> = Vec::new();
     for track in recent {
@@ -198,9 +198,9 @@ pub(super) fn recent_albums(recent: &[Track]) -> Vec<Album> {
 
 fn greeting(hour: u16) -> &'static str {
     match hour {
-        5..=10 => "Guten Morgen",
-        11..=17 => "Guten Tag",
-        _ => "Guten Abend",
+        5..=10 => "Good morning",
+        11..=17 => "Good afternoon",
+        _ => "Good evening",
     }
 }
 
@@ -210,10 +210,10 @@ mod tests {
 
     #[test]
     fn greets_by_time_of_day() {
-        assert_eq!(greeting(5), "Guten Morgen");
-        assert_eq!(greeting(12), "Guten Tag");
-        assert_eq!(greeting(18), "Guten Abend");
-        assert_eq!(greeting(2), "Guten Abend");
+        assert_eq!(greeting(5), "Good morning");
+        assert_eq!(greeting(12), "Good afternoon");
+        assert_eq!(greeting(18), "Good evening");
+        assert_eq!(greeting(2), "Good evening");
         assert!(local_hour() < 24);
     }
 

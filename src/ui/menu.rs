@@ -1,8 +1,8 @@
-//! Kontextmenüs und Dialoge für Titel und Playlists.
+//! Track and playlist context menus and dialogs.
 
 use super::*;
 
-/// Ab so vielen eigenen Playlists lohnt sich ein Filterfeld.
+/// Show a filter once the user owns this many playlists.
 const FILTER_FROM: usize = 9;
 
 pub enum Target {
@@ -19,7 +19,7 @@ impl Target {
 pub struct Menu {
     at: Point<Pixels>,
     target: Target,
-    /// Zweiter Schritt: Playlist auswählen.
+    /// Second step, choosing a playlist.
     picking: bool,
 }
 
@@ -67,7 +67,7 @@ impl Root {
         cx.notify();
     }
 
-    /// Zeile, zu der das offene Menü gehört.
+    /// Row associated with the open menu.
     pub(super) fn menu_row(&self) -> Option<(usize, &SharedString)> {
         match &self.library.menu.as_ref()?.target {
             Target::Track { track, index, .. } => Some((*index, &track.uri)),
@@ -124,8 +124,8 @@ impl Root {
         self.close_dialog(window, cx);
     }
 
-    /// Tasten für ein offenes Menü oder einen Dialog. `None`: Es ist nichts offen.
-    /// `Some(false)`: Taste geht nur an ein Textfeld, keinesfalls an die Tastenkürzel.
+    /// Handle menu and dialog keys. `None` means neither is open. `Some(false)` routes input only to the text
+    /// field and suppresses shortcuts.
     pub(super) fn overlay_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<bool> {
         if self.library.dialog.is_some() {
             match key {
@@ -142,7 +142,7 @@ impl Root {
         Some(key == "escape")
     }
 
-    /// Dialoge und Menüs, die über allem liegen.
+    /// Dialogs and menus above all other content.
     pub(super) fn render_dialog(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(dialog) = &self.library.dialog {
             return Some(self.render_modal(dialog, cx));
@@ -216,11 +216,11 @@ impl Root {
     fn track_items(&self, track: &Track, index: usize, liked: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = Vec::new();
         let on_home = self.view == View::Home;
-        items.push(self.menu_item("menu-play", "play", "Abspielen", cx, move |this, _, cx| {
+        items.push(self.menu_item("menu-play", "play", "Play", cx, move |this, _, cx| {
             if on_home { this.play_home(Some(index), cx) } else { this.play(Some(index), cx) }
         }));
         let uri = track.uri.to_string();
-        items.push(self.menu_item("menu-queue", "queue", "Zur Warteschlange", cx, move |this, _, _| {
+        items.push(self.menu_item("menu-queue", "queue", "Add to queue", cx, move |this, _, _| {
             this.send(Command::AddToQueue(uri.clone()));
         }));
         items.push(line());
@@ -228,7 +228,7 @@ impl Root {
             div()
                 .id("menu-add")
                 .role(Role::MenuItem)
-                .aria_label("Zu Playlist hinzufügen")
+                .aria_label("Add to playlist")
                 .h(px(34.))
                 .px_2()
                 .flex_none()
@@ -250,7 +250,7 @@ impl Root {
                     cx.notify();
                 }))
                 .child(glyph("plus", 16., theme::MUTED))
-                .child(div().flex_1().child("Zu Playlist hinzufügen"))
+                .child(div().flex_1().child("Add to playlist"))
                 .child(glyph("forward", 14., theme::FAINT))
                 .into_any_element(),
         );
@@ -258,14 +258,14 @@ impl Root {
             && playlist.own
         {
             let (id, track) = (playlist.id.clone(), track.clone());
-            items.push(self.menu_item("menu-remove", "trash", "Aus dieser Playlist entfernen", cx, move |this, _, cx| {
+            items.push(self.menu_item("menu-remove", "trash", "Remove from this playlist", cx, move |this, _, cx| {
                 this.remove_from_playlist(id.clone(), &track, cx);
             }));
         }
         let (icon, label) = if liked {
-            ("heart-filled", "Aus Lieblingssongs entfernen")
+            ("heart-filled", "Remove from Liked Songs")
         } else {
-            ("heart", "Zu Lieblingssongs")
+            ("heart", "Add to Liked Songs")
         };
         let song = track.clone();
         items.push(self.menu_item("menu-like", icon, label, cx, move |this, _, cx| {
@@ -274,7 +274,7 @@ impl Root {
         if !track.album_id.is_empty() && !matches!(&self.view, View::Album(open) if open.id == track.album_id) {
             let album = tracks::album_of(track);
             items.push(line());
-            items.push(self.menu_item("menu-album", "playlist", "Zum Album", cx, move |this, _, cx| {
+            items.push(self.menu_item("menu-album", "playlist", "Go to album", cx, move |this, _, cx| {
                 this.open(View::Album(album.clone()), cx);
             }));
         }
@@ -296,7 +296,7 @@ impl Root {
             .flex()
             .items_center()
             .gap_1()
-            .child(round_button("menu-back", "Zurück", "back", 14., theme::MUTED).on_click(cx.listener(
+            .child(round_button("menu-back", "Back", "back", 14., theme::MUTED).on_click(cx.listener(
                 |this, _, window, cx| {
                     if let Some(menu) = &mut this.library.menu {
                         menu.picking = false;
@@ -305,13 +305,13 @@ impl Root {
                     cx.notify();
                 },
             )))
-            .child(div().text_size(px(13.)).text_color(theme::MUTED).child("Zu Playlist hinzufügen"));
+            .child(div().text_size(px(13.)).text_color(theme::MUTED).child("Add to playlist"));
         let mut items = vec![back.into_any_element()];
         if many {
             items.push(field(&self.library.filter).mx_1().mb_1().h_8().into_any_element());
         }
         let new_uri = uri.clone();
-        items.push(self.menu_item("menu-new", "plus", "Neue Playlist …", cx, move |this, window, cx| {
+        items.push(self.menu_item("menu-new", "plus", "New playlist…", cx, move |this, window, cx| {
             this.open_dialog(Dialog::Create { uris: vec![new_uri.clone()] }, window, cx);
         }));
         let open = if let View::Playlist(open) = &self.view { Some(open.id.clone()) } else { None };
@@ -328,7 +328,7 @@ impl Root {
             .collect();
         if rows.is_empty() && !filter.is_empty() {
             let text = div().px_2().py_2().text_size(px(13.)).text_color(theme::FAINT);
-            items.push(text.child("Keine passende Playlist.").into_any_element());
+            items.push(text.child("No matching playlists.").into_any_element());
         } else if !rows.is_empty() {
             items.push(line());
             items.push(
@@ -349,11 +349,11 @@ impl Root {
         let (rename, delete) = (playlist.clone(), playlist.clone());
         let mut items = Vec::new();
         if playlist.own {
-            items.push(self.menu_item("menu-rename", "edit", "Umbenennen", cx, move |this, window, cx| {
+            items.push(self.menu_item("menu-rename", "edit", "Rename", cx, move |this, window, cx| {
                 this.open_dialog(Dialog::Rename(rename.clone()), window, cx);
             }));
         }
-        let label = if playlist.own { "Löschen" } else { "Aus Bibliothek entfernen" };
+        let label = if playlist.own { "Delete" } else { "Remove from library" };
         items.push(self.menu_item("menu-delete", "trash", label, cx, move |this, window, cx| {
             this.open_dialog(Dialog::Delete(delete.clone()), window, cx);
         }));
@@ -362,16 +362,16 @@ impl Root {
 
     fn render_modal(&self, dialog: &Dialog, cx: &mut Context<Self>) -> AnyElement {
         let (title, action): (&str, &str) = match dialog {
-            Dialog::Create { .. } => ("Neue Playlist", "Anlegen"),
-            Dialog::Rename(_) => ("Playlist umbenennen", "Speichern"),
-            Dialog::Delete(p) if p.own => ("Playlist löschen?", "Löschen"),
-            Dialog::Delete(_) => ("Playlist entfernen?", "Entfernen"),
+            Dialog::Create { .. } => ("New playlist", "Create"),
+            Dialog::Rename(_) => ("Rename playlist", "Save"),
+            Dialog::Delete(p) if p.own => ("Delete playlist?", "Delete"),
+            Dialog::Delete(_) => ("Remove playlist?", "Remove"),
         };
         let question = match dialog {
             Dialog::Delete(p) if p.own => {
-                Some(format!("„{}“ verschwindet aus deiner Bibliothek. Die Titel selbst bleiben bei Spotify.", p.name))
+                Some(format!("“{}” will disappear from your library. The tracks will still be available on Spotify.", p.name))
             }
-            Dialog::Delete(p) => Some(format!("„{}“ verschwindet aus deiner Bibliothek.", p.name)),
+            Dialog::Delete(p) => Some(format!("“{}” will disappear from your library.", p.name)),
             _ => None,
         };
         let ready = question.is_some() || !self.library.name.read(cx).text().trim().is_empty();
@@ -391,7 +391,7 @@ impl Root {
             .border_1()
             .border_color(theme::LINE)
             .shadow_xl()
-            // Klicks neben das Textfeld sollen ihm nicht den Fokus nehmen.
+            // Keep the field focused on outside clicks.
             .on_any_mouse_down(|_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -408,7 +408,7 @@ impl Root {
                     .justify_end()
                     .gap_2()
                     .child(
-                        text_button("dialog-cancel", "Abbrechen", ButtonStyle::Quiet)
+                        text_button("dialog-cancel", "Cancel", ButtonStyle::Quiet)
                             .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
                     )
                     .child(
@@ -439,7 +439,7 @@ fn line() -> AnyElement {
     div().h(px(1.)).mx_2().my_1().flex_none().bg(theme::LINE).into_any_element()
 }
 
-/// Rahmen für ein Textfeld.
+/// Text field frame.
 fn field(input: &Entity<TextInput>) -> Div {
     let inner = input.clone();
     div()

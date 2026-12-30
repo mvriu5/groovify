@@ -1,4 +1,4 @@
-//! Vollbildansicht: das Cover groß in der Mitte, ringsum seine Farben in Bewegung.
+//! Full-screen cover surrounded by animated colors.
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,14 +22,14 @@ use crate::{
 const ENTER: f32 = 0.28;
 const LEAVE: f32 = 0.2;
 const CROSSFADE: f32 = 0.9;
-/// So lange nach der letzten Mausbewegung bleiben die Regler stehen.
+/// How long controls remain visible after the last pointer movement.
 const IDLE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, PartialEq)]
 struct Picture {
     url: SharedString,
     seed: SharedString,
-    /// Nur diese Ansicht nutzt die große Fassung, danach kann sie aus dem Speicher.
+    /// Release the large image after leaving the only view that uses it.
     own: bool,
 }
 
@@ -49,14 +49,14 @@ impl Picture {
     }
 }
 
-/// Gibt das große Cover frei. Dekodiert belegt jedes gut anderthalb Megabyte.
+/// Free the large cover. Each decoded image takes about 1.5 MB.
 fn forget(picture: Picture, cx: &mut Context<Root>) {
     if picture.own {
         ImageSource::from(picture.url).remove_asset(cx);
     }
 }
 
-/// Wert, der ab `since` weich von `from` nach `to` läuft.
+/// Interpolate smoothly from `from` to `to` starting at `since`.
 #[derive(Clone, Copy)]
 struct Fade {
     from: f32,
@@ -94,14 +94,14 @@ pub(super) struct Fullscreen {
     cursor: Option<HiddenCursor>,
     picture: Picture,
     previous: Option<Picture>,
-    /// Beginnt erst, wenn das neue Cover geladen ist.
+    /// Wait for the new cover to load before starting.
     swap: Cell<Option<Fade>>,
     changed: Instant,
     ambient: Rc<RefCell<Ambient>>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     seeking: Option<f32>,
     frame: Cell<Instant>,
-    /// Es wartet schon ein Bild auf den Bildschirmtakt.
+    /// A frame is already waiting for display refresh.
     waiting: Rc<Cell<bool>>,
     _idle: Task<()>,
 }
@@ -170,7 +170,7 @@ impl Root {
     }
 
     fn drop_fullscreen(&mut self, cx: &mut Context<Self>) {
-        // Inzwischen wieder geöffnet?
+        // Has the view reopened in the meantime?
         if self.player.full.as_ref().is_none_or(|full| !full.leaving()) {
             return;
         }
@@ -183,13 +183,13 @@ impl Root {
         cx.notify();
     }
 
-    /// Jeder Aufruf gehört zu genau einem Öffnen oder Schließen, das Fenster kehrt also immer zurück.
+    /// Pair each call with one open or close so the window always returns.
     fn toggle_window(&self, cx: &mut Context<Self>) {
         let window = self.player.window;
         let focus = self.focus.clone();
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                // Sonst landen Tasten in einem Textfeld, das gerade niemand sieht.
+                // Prevent keystrokes from reaching a hidden field.
                 window.focus(&focus, cx);
                 window.toggle_fullscreen();
             });
@@ -215,7 +215,7 @@ impl Root {
         let Some(full) = &mut self.player.full else { return };
         let picture = Picture::of(Some(track));
         if picture != full.picture {
-            // Mitten im Übergang zählt, was gerade überwiegt.
+            // Use the dominant state during transitions.
             let halfway = full.swap.get().is_some_and(|swap| swap.value() < 0.5);
             let old = std::mem::replace(&mut full.picture, picture);
             if !(halfway && full.previous.is_some()) {
@@ -232,14 +232,14 @@ impl Root {
         }
     }
 
-    /// Deckt die Ansicht alles ab, muss darunter nichts gezeichnet werden.
+    /// Skip drawing underlying content when fully covered.
     pub(in crate::ui) fn fullscreen_covers(&self) -> bool {
         self.player.full.as_ref().is_some_and(|full| !full.leaving() && full.shown.done())
     }
 
     fn fullscreen_mouse(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(full) = &mut self.player.full else { return };
-        // Windows meldet auch Bewegungen, bei denen die Maus still liegt.
+        // Windows reports motion even when the pointer is stationary.
         let distance = event.position - full.mouse;
         if distance.x.abs().max(distance.y.abs()) < px(2.) {
             return;
@@ -282,7 +282,7 @@ impl Root {
         let swapping = full.previous.is_some() && full.swap.get().is_none_or(|swap| !swap.done());
         let moving = !full.shown.done() || !full.chrome.done() || swapping || full.ambient.borrow().settling();
         if moving || self.settings.motion {
-            // In der Pause bewegt sich alles so langsam, dass halb so viele Bilder reichen.
+            // Half the frame rate suffices for slow motion while paused.
             next_frame(full, if moving || self.playing { 1. / 60. } else { 1. / 30. }, window, cx);
         }
 
@@ -342,13 +342,13 @@ impl Root {
                         .size_full(),
                 )
                 .child(artwork)
-                // Schneller weg als das Cover, das beim Wachsen nach unten rückt.
+                // Fade out faster than the cover moves down as it grows.
                 .when(chrome > 0.6, |s| s.child(self.render_chrome(full, &place, (chrome - 0.6) / 0.4, cx)))
                 .into_any_element(),
         )
     }
 
-    /// Titel und Regler unter dem Cover, oben rechts der Weg zurück.
+    /// Track and controls below the cover, exit button at top right.
     fn render_chrome(
         &self,
         full: &Fullscreen,
@@ -362,10 +362,10 @@ impl Root {
         let soft = theme::TEXT.opacity(0.72);
         let time = |ms: u32| div().w_10().flex_none().text_size(px(12.5)).text_color(soft).child(clock(ms));
         let heart = if self.liked { "heart-filled" } else { "heart" };
-        let label = if self.liked { "Aus Lieblingssongs entfernen" } else { "Zu Lieblingssongs hinzufügen" };
+        let label = if self.liked { "Remove from Liked Songs" } else { "Add to Liked Songs" };
         let (title, artists, uri) = match &self.now {
             Some(now) => (now.name.clone(), now.artists.clone(), now.uri.clone()),
-            None => ("Nichts ausgewählt".into(), "".into(), "".into()),
+            None => ("Nothing selected".into(), "".into(), "".into()),
         };
         let words = div()
             .flex_1()
@@ -399,7 +399,7 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    // Schnelles Klicken auf „Weiter“ soll nicht als Doppelklick zählen.
+                    // Rapid clicks on Next should never count as a double-click.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -430,7 +430,7 @@ impl Root {
                             .justify_center()
                             .gap_6()
                             .child(
-                                round("full-previous", "Zurück", "prev", 26., 48., theme::TEXT)
+                                round("full-previous", "Previous", "prev", 26., 48., theme::TEXT)
                                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Previous))),
                             )
                             .child(
@@ -438,14 +438,14 @@ impl Root {
                                     .on_click(cx.listener(|this, _, _, cx| this.play_pause(cx))),
                             )
                             .child(
-                                round("full-next", "Weiter", "next", 26., 48., theme::TEXT)
+                                round("full-next", "Next", "next", 26., 48., theme::TEXT)
                                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Next))),
                             ),
                     ),
             )
             .child(
                 div().absolute().top_6().right_6().child(
-                    round("full-close", "Vollbild beenden", "collapse", 22., 44., soft)
+                    round("full-close", "Exit full screen", "collapse", 22., 44., soft)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, _, cx| this.close_fullscreen(cx))),
                 ),
@@ -506,8 +506,7 @@ impl Root {
     }
 }
 
-/// Meldet die Ansicht zum nächsten fälligen Bild neu an. Schnelle Bildschirme würden sonst
-/// unnötig oft zeichnen.
+/// Schedule the next frame when due to avoid redundant draws on fast displays.
 fn next_frame(full: &Fullscreen, interval: f32, window: &mut Window, cx: &mut Context<Root>) {
     fn wait(due: Instant, waiting: Rc<Cell<bool>>, root: gpui::EntityId, window: &mut Window) {
         window.on_next_frame(move |window, cx| {
@@ -520,7 +519,7 @@ fn next_frame(full: &Fullscreen, interval: f32, window: &mut Window, cx: &mut Co
         });
     }
     if !full.waiting.replace(true) {
-        // Etwas Spielraum, damit ein knapp verpasster Takt nicht ein ganzes Bild kostet.
+        // Allow some slack so a near miss costs less than a full frame.
         let due = Instant::now() + Duration::from_secs_f32(interval * 0.8);
         wait(due, full.waiting.clone(), cx.entity_id(), window);
     }
@@ -567,7 +566,7 @@ fn share(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
 const PANEL: f32 = 176.;
 const GAP: f32 = 32.;
 
-/// Lage von Cover und Reglern. Ohne Regler rückt das Cover in die Mitte und wächst etwas.
+/// Center and slightly enlarge the cover when controls disappear.
 #[derive(Clone, Copy)]
 struct Placement {
     left: f32,
@@ -599,12 +598,12 @@ impl Placement {
     }
 }
 
-/// Blendet den Mauszeiger aus, solange es lebt. GPUI bietet dafür nichts an.
+/// Hide the cursor until dropped. GPUI lacks a native API for this.
 struct HiddenCursor;
 
 impl HiddenCursor {
     fn new() -> Self {
-        // Das System zählt mit, jedes Ausblenden braucht genau ein Einblenden (siehe Drop).
+        // Balance each hide with one show in Drop because the system counts calls.
         platform::show_cursor(false);
         Self
     }

@@ -20,13 +20,13 @@ copy.hidden = false
 copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(uri.textContent)
-    copy.textContent = 'Kopiert ✓'
+    copy.textContent = 'Copied ✓'
   } catch {
     window.getSelection()?.selectAllChildren(uri)
-    copy.textContent = 'Bitte manuell kopieren'
+    copy.textContent = 'Copy manually'
   }
   clearTimeout(reset)
-  reset = window.setTimeout(() => { copy.textContent = 'Kopieren' }, 2500)
+  reset = window.setTimeout(() => { copy.textContent = 'Copy' }, 2500)
 }
 
 type View = 'home' | 'download'
@@ -43,7 +43,7 @@ function show(page: Page) {
   if (active === 'download') stopPlayer()
   home.hidden = active !== 'home'
   download.hidden = active !== 'download'
-  document.title = active === 'home' ? title : 'Groovify für macOS und Windows herunterladen'
+  document.title = active === 'home' ? title : 'Download Groovify for macOS and Windows'
   const section = page.section && document.getElementById(page.section)
   const target = section || (home.hidden ? download : home)
   target.tabIndex = -1

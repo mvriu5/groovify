@@ -1,4 +1,4 @@
-//! Ersatz für das Backend mit erfundenen Daten. Aufruf: `cargo run -- --demo`
+//! Mock backend with fictional data. Run with `cargo run -- --demo`.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -8,17 +8,17 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::model::{Album, Command, Device, DeviceKind, Event, Home, Playlist, Settings, Soloist, Track, View};
 
 const TITLES: [(&str, &str, &str); 12] = [
-    ("Nachtfahrt", "Lena Vogt", "Kilometer Null"),
+    ("Night Drive", "Lena Vogt", "Mile Zero"),
     ("Glass Harbor", "Orin & Vale", "Tidelines"),
-    ("Kupferdraht", "Süd Kollektiv", "Strom"),
+    ("Copper Wire", "South Collective", "Current"),
     ("Slow Orbit", "Mira Fane", "Slow Orbit"),
-    ("Ein sehr langer Titel, der in schmalen Fenstern sauber abgeschnitten werden muss", "Die Langschreiber", "Überlänge"),
+    ("A very long song title that should fit neatly in a narrow window", "The Long Writers", "Extended Play"),
     ("Paper Lanterns", "June Ardent, Kobi Rell", "Soft Machines"),
-    ("Regen auf Blech", "Tomte Brand", "Hinterhof"),
+    ("Rain on Tin", "Tomte Brand", "Backyard"),
     ("Velvet Static", "Noor Hale", "Channel 9"),
-    ("Morgenrot 5:12", "Lena Vogt", "Kilometer Null"),
+    ("First Light 5:12", "Lena Vogt", "Mile Zero"),
     ("Cinder", "Ashgrove", "Low Fires"),
-    ("Halogen", "Süd Kollektiv", "Strom"),
+    ("Halogen", "South Collective", "Current"),
     ("Undertow", "Orin & Vale", "Tidelines"),
 ];
 
@@ -56,14 +56,14 @@ fn albums() -> Vec<Album> {
     albums
 }
 
-/// Titel einer Ansicht. Eigene Listen merkt sich `Library`, der Rest entsteht aus dem Namen.
+/// Use saved lists from `Library` and generate other tracks from the view name.
 fn contents(view: &View, library: &Library) -> Vec<Track> {
     match view {
         View::Home | View::Settings => Vec::new(),
         View::Liked => library.liked.clone(),
         View::Playlist(p) => library.lists.get(p.id.as_ref()).cloned().unwrap_or_default(),
         View::Album(a) => tracks(9, &a.name),
-        View::Search(q) if q.contains("nix") => Vec::new(),
+        View::Search(q) if q.contains("empty") => Vec::new(),
         View::Search(q) => tracks(30, q),
     }
 }
@@ -73,9 +73,9 @@ struct Library {
     liked: Vec<Track>,
     lists: HashMap<String, Vec<Track>>,
     playlists: Vec<Playlist>,
-    /// Schon einmal geöffnete oder vorab geladene Ansichten antworten sofort.
+    /// Previously opened or prefetched views respond immediately.
     cached: Vec<View>,
-    /// Alles, was je in einer Antwort stand, damit `Play` die Titel wiederfindet.
+    /// Keep all returned tracks so `Play` can find them.
     known: HashMap<String, Track>,
     snapshot: u32,
 }
@@ -89,7 +89,7 @@ impl Library {
         uris.iter().filter_map(|uri| self.known.get(uri).cloned()).collect()
     }
 
-    /// Neuer Stand einer Playlist nach einer Änderung.
+    /// Updated playlist state after an edit.
     fn changed(&mut self, id: &str, name: Option<&str>) -> [Event; 2] {
         self.snapshot += 1;
         for playlist in self.playlists.iter_mut().filter(|p| p.id == id) {
@@ -103,8 +103,8 @@ impl Library {
     }
 }
 
-/// Antwortet wie das echte Backend: aus dem Cache sofort, sonst langsam und seitenweise.
-/// Suchen nach „nix“ und „fehler“ zeigen die leere Ansicht und die Fehlermeldung.
+/// Serve cached data immediately and simulate slow pagination otherwise. Search for “empty” or “error” to
+/// test those states.
 async fn open(events: UnboundedSender<Event>, ticket: u64, view: View, tracks: Vec<Track>, cached: bool, found: Vec<Playlist>) {
     let send = |event| {
         let _ = events.unbounded_send(event);
@@ -112,10 +112,10 @@ async fn open(events: UnboundedSender<Event>, ticket: u64, view: View, tracks: V
     let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
     if let View::Search(query) = &view {
         pause(700).await;
-        if query.contains("fehler") {
-            return send(Event::LoadFailed { ticket, message: "Spotify ist gerade nicht erreichbar.".into() });
+        if query.contains("error") {
+            return send(Event::LoadFailed { ticket, message: "Spotify is currently unavailable.".into() });
         }
-        let empty = query.contains("nix");
+        let empty = query.contains("empty");
         let albums = if empty { Vec::new() } else { albums() };
         send(Event::Found { ticket, albums, playlists: if empty { Vec::new() } else { found } });
     } else if !cached {
@@ -143,15 +143,15 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
     let send = |event| {
         let _ = events.unbounded_send(event);
     };
-    let names = ["Autobahn bei Nacht", "Küche", "Deep Focus", "Sommer 2026", "Laufen", "Vinyl Digital",
-        "Regentage", "Bass & Beton", "Sonntag", "Eine Playlist mit einem wirklich sehr langen Namen", "Roadtrip", "Akustisch", "Party", "Einschlafen"];
+    let names = ["Midnight Highway", "Kitchen", "Deep Focus", "Summer 2026", "Running", "Vinyl Digital",
+        "Rainy Days", "Bass & Concrete", "Sunday", "A playlist with a really long name", "Road Trip", "Acoustic", "Party", "Falling Asleep"];
     send(Event::Settings(Settings::default()));
     send(Event::LoggedIn { name: "Mira".into() });
     send(Event::Soloist(Soloist::Ready));
     let mut devices = vec![
         Device { id: "pc".into(), name: "Groovify".into(), active: true, local: true, volume: Some(0.6), ..Default::default() },
-        Device { id: "handy".into(), name: "Miras iPhone".into(), kind: DeviceKind::Phone, volume: None, ..Default::default() },
-        Device { id: "kueche".into(), name: "Küche".into(), kind: DeviceKind::Speaker, volume: Some(0.35), ..Default::default() },
+        Device { id: "phone".into(), name: "Mira’s iPhone".into(), kind: DeviceKind::Phone, volume: None, ..Default::default() },
+        Device { id: "kitchen".into(), name: "Kitchen".into(), kind: DeviceKind::Speaker, volume: Some(0.35), ..Default::default() },
     ];
     send(Event::Devices(devices.clone()));
     send(Event::Volume(0.6));
@@ -204,7 +204,7 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
             Command::Prefetch(view) => library.cached.push(view),
             Command::ClearCache => {
                 library.cached.clear();
-                send(Event::Notice("Zwischenspeicher geleert.".into()));
+                send(Event::Notice("Cache cleared.".into()));
             }
             Command::Play { view, uris, track, .. } => {
                 queue = if uris.is_empty() { contents(&view, &library) } else { library.find(&uris) };
@@ -263,13 +263,13 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSend
                 let added = library.find(&uris);
                 library.lists.entry(id.clone()).or_default().extend(added);
                 library.changed(&id, None).into_iter().for_each(send);
-                send(Event::Notice("Zur Playlist hinzugefügt.".into()));
+                send(Event::Notice("Added to playlist.".into()));
             }
             Command::RemoveFromPlaylist { id, uri } => {
                 library.lists.entry(id.clone()).or_default().retain(|t| t.uri != uri);
                 library.changed(&id, None).into_iter().for_each(send);
             }
-            Command::AddToQueue(_) => send(Event::Notice("Zur Warteschlange hinzugefügt.".into())),
+            Command::AddToQueue(_) => send(Event::Notice("Added to queue.".into())),
             Command::RefreshDevices => send(Event::Devices(devices.clone())),
             Command::Transfer { device } => {
                 for entry in &mut devices {

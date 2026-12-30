@@ -1,4 +1,4 @@
-//! Anmeldung über OAuth mit PKCE.
+//! OAuth sign-in with PKCE.
 
 use std::time::{Duration, Instant};
 
@@ -19,23 +19,23 @@ const SCOPES: &str = "user-library-read user-library-modify playlist-read-privat
     user-read-recently-played user-top-read";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Geheimnisse in der Anmeldeinformationsverwaltung von Windows oder im Schlüsselbund.
+/// Store secrets in Windows Credential Manager or the macOS Keychain.
 fn entry() -> Result<keyring::Entry> {
     Ok(keyring::Entry::new("groovify", "library")?)
 }
 
 fn save(token: &str) -> Result<()> {
-    entry()?.set_password(token).context("Anmeldung konnte nicht gespeichert werden")
+    entry()?.set_password(token).context("Couldn’t save your sign-in details")
 }
 
-/// Löscht die gespeicherte Anmeldung.
+/// Delete saved credentials.
 pub fn forget() {
     if let Ok(entry) = entry() {
         let _ = entry.delete_credential();
     }
 }
 
-/// Zugriffstoken, das sich bei Bedarf selbst erneuert.
+/// Access token that refreshes itself as needed.
 pub struct Token {
     http: reqwest::Client,
     client_id: String,
@@ -52,7 +52,7 @@ struct TokenResponse {
     scope: String,
 }
 
-/// Nur eine neue Anmeldung hilft.
+/// Requires a fresh sign-in.
 #[derive(Debug)]
 pub enum Expired {
     Token,
@@ -62,8 +62,8 @@ pub enum Expired {
 impl std::fmt::Display for Expired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Expired::Token => "Die Anmeldung ist abgelaufen. Bitte verbinde dich neu.",
-            Expired::Scopes => "Groovify kann jetzt mehr und braucht dafür einmal eine neue Freigabe.",
+            Expired::Token => "Your session has expired. Please reconnect.",
+            Expired::Scopes => "Please authorize Groovify again to use the new features.",
         })
     }
 }
@@ -152,12 +152,12 @@ impl Request {
                 ("code_challenge", &challenge),
             ],
         )
-        .expect("gültige Adresse")
+        .expect("valid URL")
         .to_string();
         Self { client_id: client_id.into(), state, verifier, url }
     }
 
-    /// Wartet auf den Rücksprung des Browsers und beantwortet ihn mit `reply`.
+    /// Wait for the browser redirect and respond with `reply`.
     async fn wait(&self, listener: &TcpListener, reply: &str) -> Result<String> {
         loop {
             let (mut stream, _) = listener.accept().await?;
@@ -170,7 +170,7 @@ impl Request {
             let find = |key: &str| {
                 url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
             };
-            // Fremde Aufrufe (Favicon, andere Programme) gehören nicht zu dieser Anmeldung.
+            // Ignore unrelated requests such as favicons or other apps.
             if url.path() != "/login" || find("state").as_deref() != Some(&self.state) {
                 let _ = stream
                     .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -182,9 +182,9 @@ impl Request {
                 let _ = stream.shutdown().await;
                 return Ok(code);
             }
-            let _ = stream.write_all(page("Anmeldung abgebrochen").as_bytes()).await;
+            let _ = stream.write_all(page("Sign-in canceled").as_bytes()).await;
             let _ = stream.shutdown().await;
-            bail!("Die Freigabe wurde bei Spotify abgelehnt.");
+            bail!("Spotify access was denied.");
         }
     }
 
@@ -201,7 +201,7 @@ impl Request {
             .send()
             .await?;
         if !response.status().is_success() {
-            bail!("Spotify hat die Anmeldung abgelehnt ({}).", response.status());
+            bail!("Spotify rejected the sign-in request ({}).", response.status());
         }
         let mut token = Token {
             http: http.clone(),
@@ -216,9 +216,9 @@ impl Request {
 
 fn page(message: &str) -> String {
     let body = format!(
-        "<!doctype html><meta charset=utf-8><title>{message}</title>\
+        "<!doctype html><html lang=en><meta charset=utf-8><title>{message}</title>\
          <body style=\"font:18px system-ui;background:#111112;color:#eee;display:grid;place-items:center;height:95vh\">\
-         <p>{message}. Du kannst dieses Fenster schließen.</p>"
+         <p>{message}. You can close this window.</p>"
     );
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -229,19 +229,19 @@ fn page(message: &str) -> String {
 pub async fn login(http: &reqwest::Client, client_id: &str) -> Result<Token> {
     let listener = TcpListener::bind("127.0.0.1:8989")
         .await
-        .map_err(|_| anyhow!("Port 8989 ist belegt. Läuft noch eine andere Anmeldung?"))?;
+        .map_err(|_| anyhow!("Port 8989 is in use. Is another sign-in in progress?"))?;
     let request = Request::new(client_id);
     open_browser(&request.url)?;
     tokio::time::timeout(LOGIN_TIMEOUT, async {
-        let code = request.wait(&listener, &page("Verbunden")).await?;
+        let code = request.wait(&listener, &page("Connected")).await?;
         request.exchange(http, code).await
     })
     .await
-    .map_err(|_| anyhow!("Die Anmeldung hat zu lange gedauert."))?
+    .map_err(|_| anyhow!("Sign-in timed out."))?
 }
 
 fn open_browser(url: &str) -> Result<()> {
-    crate::platform::open_browser(url).context("Der Browser ließ sich nicht öffnen")
+    crate::platform::open_browser(url).context("Couldn’t open the browser")
 }
 
 #[cfg(test)]
@@ -271,10 +271,10 @@ mod tests {
             assert!(foreign.starts_with("HTTP/1.1 404"));
             call(port, &format!("/login?code=gut&state={state}")).await
         };
-        let answer = page("Verbunden");
+        let answer = page("Connected");
         let (code, reply) = tokio::join!(request.wait(&listener, &answer), browser);
         assert_eq!(code.unwrap(), "gut");
-        assert!(reply.contains("Verbunden"));
+        assert!(reply.contains("Connected"));
     }
 
     #[tokio::test]

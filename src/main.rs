@@ -57,7 +57,7 @@ impl AssetSource for Assets {
     }
 }
 
-/// Lädt Cover für GPUI über denselben Speicher wie das Backend.
+/// Load GPUI covers through the shared backend cache.
 struct CoverClient {
     covers: Arc<cache::Covers>,
     runtime: tokio::runtime::Handle,
@@ -74,7 +74,7 @@ impl HttpClient for CoverClient {
 
     fn send(&self, request: Request<AsyncBody>) -> BoxFuture<'static, anyhow::Result<Response<AsyncBody>>> {
         let covers = self.covers.clone();
-        // GPUI ruft von eigenen Threads auf, reqwest braucht aber die Tokio-Laufzeit.
+        // GPUI uses its own threads, but reqwest needs the Tokio runtime.
         let task = self.runtime.spawn(async move {
             let (status, body) = covers.get(&request.uri().to_string()).await?;
             Ok(Response::builder().status(status).body(AsyncBody::from(body))?)
@@ -88,12 +88,12 @@ fn main() {
         .worker_threads(2)
         .enable_all()
         .build()
-        .expect("Tokio-Laufzeit");
+        .expect("Tokio runtime");
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        .expect("HTTP-Client");
+        .expect("HTTP client");
 
     let covers = Arc::new(cache::Covers::new(http.clone(), cache::root()));
     if let Some(root) = cache::root() {
@@ -112,12 +112,12 @@ fn main() {
     let covers = Arc::new(CoverClient { covers, runtime: runtime.handle().clone() });
     gpui_platform::application().with_assets(Assets).with_http_client(covers).run(move |cx| {
         input::bind_keys(cx);
-        // Auf dem Mac gehören ⌘Q und der Eintrag zum Beenden in die Menüleiste.
+        // Expose Quit and ⌘Q in the macOS menu bar.
         #[cfg(target_os = "macos")]
         {
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
-            cx.set_menus([gpui::Menu::new("Groovify").items([gpui::MenuItem::action("Groovify beenden", Quit)])]);
+            cx.set_menus([gpui::Menu::new("Groovify").items([gpui::MenuItem::action("Quit Groovify", Quit)])]);
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

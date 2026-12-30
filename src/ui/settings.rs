@@ -1,41 +1,41 @@
-//! Einstellungen. Jede Änderung wirkt sofort und wird gleich gespeichert.
+//! Apply and save settings immediately.
 
 use super::*;
 use crate::model::Normalization;
 use library::Sleep;
 
 const SWATCHES: [(&str, u32); 8] = [
-    ("Grün", 0x6fd3a4),
-    ("Türkis", 0x74cfd6),
-    ("Blau", 0x8fb4f5),
-    ("Violett", 0xb8a2f0),
-    ("Rosa", 0xeb9cc3),
-    ("Koralle", 0xf09a88),
+    ("Green", 0x6fd3a4),
+    ("Turquoise", 0x74cfd6),
+    ("Blue", 0x8fb4f5),
+    ("Purple", 0xb8a2f0),
+    ("Pink", 0xeb9cc3),
+    ("Coral", 0xf09a88),
     ("Orange", 0xeeb277),
-    ("Gelb", 0xe5d07c),
+    ("Yellow", 0xe5d07c),
 ];
 
 const SHORTCUTS: [(&str, &[&str]); 8] = [
-    ("Abspielen oder anhalten", &["Leertaste"]),
-    ("Nächster Titel", &[platform::MAIN_KEY, "→"]),
-    ("Vorheriger Titel", &[platform::MAIN_KEY, "←"]),
-    ("Lauter", &[platform::MAIN_KEY, "↑"]),
-    ("Leiser", &[platform::MAIN_KEY, "↓"]),
-    ("Suchen", &[platform::MAIN_KEY, "K"]),
-    ("Vollbild", &[platform::FULLSCREEN_KEY]),
-    ("Suche leeren, Dialog schließen", &["Esc"]),
+    ("Play or pause", &["Space"]),
+    ("Next track", &[platform::MAIN_KEY, "→"]),
+    ("Previous track", &[platform::MAIN_KEY, "←"]),
+    ("Volume up", &[platform::MAIN_KEY, "↑"]),
+    ("Volume down", &[platform::MAIN_KEY, "↓"]),
+    ("Search", &[platform::MAIN_KEY, "K"]),
+    ("Full screen", &[platform::FULLSCREEN_KEY]),
+    ("Clear search or close dialog", &["Esc"]),
 ];
 
 impl Root {
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let sleep = match self.sleep() {
-            None => "Hält die Musik nach einer Weile an.".into(),
-            Some(Sleep::At { .. }) => format!("Hält in {} an.", self.sleep_short().unwrap_or_default()),
-            Some(Sleep::TrackEnd) => "Hält am Ende dieses Titels an.".into(),
+            None => "Pause playback after a set time.".into(),
+            Some(Sleep::At { .. }) => format!("Pauses in {}.", self.sleep_short().unwrap_or_default()),
+            Some(Sleep::TrackEnd) => "Pauses at the end of this track.".into(),
         };
         let sleep_choices = [15u64, 30, 45, 60].map(|minutes| {
             let active = matches!(self.sleep(), Some(Sleep::At { minutes: chosen, .. }) if chosen == minutes);
-            let label = ["15", "30", "45", "60 Min."][(minutes / 15 - 1) as usize];
+            let label = ["15", "30", "45", "60 min"][(minutes / 15 - 1) as usize];
             (label, active, minutes)
         });
         let normalization = self.settings.normalization;
@@ -45,41 +45,41 @@ impl Root {
             .max_w(px(720.))
             .px_6()
             .pb_8()
-            .child(div().text_size(px(30.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).child("Einstellungen"))
-            .child(group("Aussehen"))
-            .child(row("Akzentfarbe", "Vom Cover des laufenden Titels oder immer gleich.", self.render_swatches(cx)))
+            .child(div().text_size(px(30.)).line_height(px(38.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .child(group("Appearance"))
+            .child(row("Accent color", "Match the cover art or pick a fixed color.", self.render_swatches(cx)))
             .child(row(
-                "Kompakte Zeilen",
-                "Mehr Titel auf einen Blick.",
-                self.switch("compact", "Kompakte Zeilen", self.settings.compact, cx, |s| s.compact = !s.compact),
+                "Compact rows",
+                "See more tracks at once.",
+                self.switch("compact", "Compact rows", self.settings.compact, cx, |s| s.compact = !s.compact),
             ))
             .child(row(
-                "Bewegung im Vollbild",
-                "Die Farben des Covers fließen langsam.",
-                self.switch("motion", "Bewegung im Vollbild", self.settings.motion, cx, |s| s.motion = !s.motion),
+                "Full-screen animation",
+                "Slowly blend the colors of the cover art.",
+                self.switch("motion", "Full-screen animation", self.settings.motion, cx, |s| s.motion = !s.motion),
             ))
-            .child(group("Start"))
+            .child(group("Startup"))
             .child(row(
-                "Beim Öffnen zeigen",
+                "Open on launch",
                 "",
                 segments()
-                    .child(self.choice("start-home", "Startseite", start == StartView::Home, cx, |this, cx| {
+                    .child(self.choice("start-home", "Home", start == StartView::Home, cx, |this, cx| {
                         this.change_settings(|s| s.start = StartView::Home, cx)
                     }))
-                    .child(self.choice("start-liked", "Lieblingssongs", start == StartView::Liked, cx, |this, cx| {
+                    .child(self.choice("start-liked", "Liked Songs", start == StartView::Liked, cx, |this, cx| {
                         this.change_settings(|s| s.start = StartView::Liked, cx)
                     })),
             ))
-            .child(group("Wiedergabe"))
+            .child(group("Playback"))
             .child(row(
-                "Lautstärke angleichen",
-                "Gleicht laute und leise Titel an, wenn dieser Rechner spielt.",
+                "Normalize volume",
+                "Balance loud and quiet tracks on this computer.",
                 segments().children(
                     [
-                        ("norm-off", "Aus", Normalization::Off),
-                        ("norm-quiet", "Leise", Normalization::Quiet),
+                        ("norm-off", "Off", Normalization::Off),
+                        ("norm-quiet", "Quiet", Normalization::Quiet),
                         ("norm-normal", "Normal", Normalization::Normal),
-                        ("norm-loud", "Laut", Normalization::Loud),
+                        ("norm-loud", "Loud", Normalization::Loud),
                     ]
                     .map(|(id, label, value)| {
                         self.choice(id, label, normalization == value, cx, move |this, cx| {
@@ -89,10 +89,10 @@ impl Root {
                 ),
             ))
             .child(row(
-                "Einschlaftimer",
+                "Sleep timer",
                 sleep,
                 segments()
-                    .child(self.choice("sleep-off", "Aus", self.sleep().is_none(), cx, |this, cx| {
+                    .child(self.choice("sleep-off", "Off", self.sleep().is_none(), cx, |this, cx| {
                         this.set_sleep(None, cx)
                     }))
                     .children(sleep_choices.map(|(label, active, minutes)| {
@@ -101,22 +101,22 @@ impl Root {
                             this.set_sleep(Some(Sleep::At { minutes, end }), cx);
                         })
                     }))
-                    .child(self.choice("sleep-end", "Titelende", self.sleep() == Some(Sleep::TrackEnd), cx, |this, cx| {
+                    .child(self.choice("sleep-end", "End of track", self.sleep() == Some(Sleep::TrackEnd), cx, |this, cx| {
                         this.set_sleep(Some(Sleep::TrackEnd), cx)
                     })),
             ))
             .child(group(platform::THIS_COMPUTER))
             .child(self.render_soloist_setup(cx))
-            .child(group("Speicher"))
+            .child(group("Storage"))
             .child(row(
-                "Zwischenspeicher",
-                "Gemerkte Listen, damit alles schneller öffnet. Wird von selbst neu gefüllt.",
-                text_button("clear-cache", "Leeren", ButtonStyle::Quiet).on_click(cx.listener(|this, _, _, _| {
+                "Cache",
+                "Saved lists open faster. The cache rebuilds automatically.",
+                text_button("clear-cache", "Clear", ButtonStyle::Quiet).on_click(cx.listener(|this, _, _, _| {
                     this.send(Command::ClearCache);
                     this.library.prefetched = None;
                 })),
             ))
-            .child(group("Tastenkürzel"))
+            .child(group("Keyboard shortcuts"))
             .children(SHORTCUTS.map(|(label, keys)| {
                 let keys = keys.iter().map(|key| {
                     div()
@@ -140,11 +140,11 @@ impl Root {
                     .child(div().min_w_0().truncate().child(label))
                     .child(div().flex_none().flex().gap_1().children(keys))
             }))
-            .child(group("Konto"))
+            .child(group("Account"))
             .child(row(
                 if self.user.is_empty() { "Spotify".into() } else { self.user.clone() },
-                "Mit Spotify verbunden.",
-                text_button("logout", "Abmelden", ButtonStyle::Quiet)
+                "Connected to Spotify.",
+                text_button("logout", "Sign out", ButtonStyle::Quiet)
                     .on_click(cx.listener(|this, _, _, _| this.send(Command::Logout))),
             ));
         self.backdrop()
@@ -181,7 +181,7 @@ impl Root {
             .items_center()
             .gap_1()
             .child(
-                segments().mr_2().child(self.choice("accent-cover", "Vom Cover", chosen.is_none(), cx, |this, cx| {
+                segments().mr_2().child(self.choice("accent-cover", "From cover art", chosen.is_none(), cx, |this, cx| {
                     this.change_settings(|s| s.accent = None, cx)
                 })),
             )
@@ -266,7 +266,7 @@ fn group(title: &'static str) -> impl IntoElement {
         .child(title)
 }
 
-/// Beschriftung links, Bedienelement rechts. Reicht die Breite nicht, rutscht es darunter.
+/// Place the control to the right of its label or below it in narrow windows.
 fn row(label: impl Into<SharedString>, hint: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {
     let hint = hint.into();
     div()

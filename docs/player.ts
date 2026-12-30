@@ -31,8 +31,8 @@ export function initPlayer() {
     deck.classList.toggle('playing', playing)
     if (playing) groove.play(current)
     else groove.stop()
-    sample.textContent = playing ? '■ Stoppen' : '▶ Hörprobe'
-    listen.setAttribute('aria-label', playing ? 'Hörprobe stoppen' : 'Hörprobe abspielen')
+    sample.textContent = playing ? '■ Stop' : '▶ Preview'
+    listen.setAttribute('aria-label', playing ? 'Stop sample' : 'Play sample')
     listen.querySelector('path')!.setAttribute('d', playing ? 'M5 4h14v16H5z' : 'M6 3v18l15-9z')
   }
 

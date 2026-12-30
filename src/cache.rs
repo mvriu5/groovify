@@ -1,4 +1,4 @@
-//! Zwischenspeicher auf der Platte unter `~/.groovify/cache`: Listen des Kontos und Cover.
+//! Account lists and covers on disk under `~/.groovify/cache`.
 
 use std::{
     collections::VecDeque,
@@ -18,7 +18,7 @@ use tokio::task::spawn_blocking;
 
 use crate::model::Track;
 
-/// Steht am Anfang jeder Datei. Ältere Formate gelten als nicht vorhanden.
+/// File prefix. Treat older formats as cache misses.
 const HEADER: &[u8] = b"groovify 1\n";
 const MAX_COVERS: u64 = 200 << 20;
 const MAX_DATA: u64 = 50 << 20;
@@ -28,7 +28,7 @@ pub fn root() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".groovify").join("cache"))
 }
 
-/// Kleiner Speicher, der den am längsten ungenutzten Eintrag verdrängt.
+/// Small least-recently-used cache.
 pub struct Lru<T> {
     max: usize,
     entries: VecDeque<(String, T)>,
@@ -65,14 +65,14 @@ impl<T: Clone> Lru<T> {
     }
 }
 
-/// Vollständige Titelliste einer Ansicht.
+/// Complete track list for a view.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrackList {
-    /// Snapshot der Playlist, zu dem die Titel gehören. Leer: Stand ist ungewiss.
+    /// Playlist snapshot for these tracks. Empty if unknown.
     pub tag: String,
-    /// Anzahl laut Spotify, einschließlich nicht abspielbarer Einträge.
+    /// Spotify’s count includes unplayable items.
     pub total: usize,
-    /// Unix-Zeit des Ladens.
+    /// Unix timestamp of the load.
     pub saved: u64,
     pub tracks: Vec<Track>,
 }
@@ -91,13 +91,13 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-/// Daten eines Kontos. Schreibt der Reihe nach, damit nie ein älterer Stand gewinnt.
+/// Serialize account writes so older data cannot overwrite newer data.
 pub struct Store {
-    /// `None`: ohne Platte, nur Arbeitsspeicher.
+    /// `None` keeps data in memory only.
     root: Option<PathBuf>,
     disk: Arc<tokio::sync::Mutex<()>>,
     lists: Mutex<Lru<Arc<TrackList>>>,
-    /// Nach dem Abmelden darf nichts mehr geschrieben werden.
+    /// Prevent writes after sign-out.
     closed: Arc<AtomicBool>,
 }
 
@@ -140,7 +140,7 @@ impl Store {
         }
         let list: Arc<TrackList> = Arc::new(self.read(key).await?);
         let mut lists = self.lists.lock().unwrap();
-        // Währenddessen kann ein neuerer Stand dazugekommen sein.
+        // Newer data may have arrived in the meantime.
         if let Some(newer) = lists.get(key) {
             return Some(newer);
         }
@@ -160,7 +160,7 @@ impl Store {
         self.on_disk(move |root| fs::remove_file(root.join("data").join(name))).await;
     }
 
-    /// Sucht die Angaben zu einem Titel in den zuletzt benutzten Listen.
+    /// Look up track details in recently used lists.
     pub fn find(&self, uri: &str) -> Option<Track> {
         let lists = self.lists.lock().unwrap();
         lists.values().flat_map(|list| &list.tracks).find(|track| track.uri == uri).cloned()
@@ -170,7 +170,7 @@ impl Store {
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    /// Löscht den ganzen Ordner einschließlich der Cover.
+    /// Delete the entire directory, including covers.
     pub async fn clear(&self) -> io::Result<()> {
         self.lists.lock().unwrap().clear();
         self.on_disk(clear).await.unwrap_or(Ok(()))
@@ -179,7 +179,7 @@ impl Store {
 
 fn clear(root: &Path) -> io::Result<()> {
     let mut result = Ok(());
-    // Lädt nebenher noch ein Cover, ist der Ordner beim ersten Versuch eventuell nicht leer.
+    // A concurrent cover download may leave the directory nonempty on the first attempt.
     for _ in 0..3 {
         result = match fs::remove_dir_all(root) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -200,12 +200,12 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     serde_json::from_slice(bytes.strip_prefix(HEADER)?).ok()
 }
 
-/// Gehasht, weil Windows bei Spotify-IDs nicht zwischen Groß und Klein unterscheiden würde.
+/// Hash case-sensitive Spotify IDs because Windows paths can ignore case.
 fn file_name(key: &str) -> String {
     Sha256::digest(key).iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Liest eine Datei und merkt sich die Benutzung für [`trim`].
+/// Read a file and record access for [`trim`].
 fn read_file(path: &Path) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok().filter(|bytes| !bytes.is_empty())?;
     let age = fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|time| time.elapsed().ok());
@@ -217,7 +217,7 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Schreibt erst daneben und benennt dann um, so bleibt nie eine halbe Datei zurück.
+/// Write to a sibling file and rename it to avoid partial files.
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(folder) = path.parent() {
@@ -232,7 +232,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Kürzt den Ordner auf vier Fünftel von `max`, lange nicht benutzte Dateien zuerst.
+/// Trim to 80% of `max`, least recently used files first.
 fn trim(folder: &Path, max: u64) {
     let Ok(entries) = fs::read_dir(folder) else { return };
     let mut files = Vec::new();
@@ -241,7 +241,7 @@ fn trim(folder: &Path, max: u64) {
         let modified = meta.modified().unwrap_or(UNIX_EPOCH);
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "tmp") {
-            // Rest eines Absturzes, frische Dateien können einer zweiten Instanz gehören.
+            // Remove crash leftovers. Recent files may belong to another instance.
             if modified.elapsed().is_ok_and(|age| age > DAY) {
                 let _ = fs::remove_file(path);
             }
@@ -264,13 +264,13 @@ fn trim(folder: &Path, max: u64) {
     }
 }
 
-/// Bringt den Speicher beim Start auf seine erlaubte Größe. Blockiert.
+/// Enforce cache limits at startup. Blocks the caller.
 pub fn trim_all(root: &Path) {
     trim(&root.join("covers"), MAX_COVERS);
     trim(&root.join("data"), MAX_DATA);
 }
 
-/// Lädt Bilder und behält sie auf der Platte. Hinter einer Bildadresse ändert sich nie der Inhalt.
+/// Cache images on disk. Each image URL has immutable content.
 pub struct Covers {
     http: reqwest::Client,
     root: Option<PathBuf>,
@@ -281,7 +281,7 @@ impl Covers {
         Self { http, root }
     }
 
-    /// Status und Inhalt.
+    /// Status and body.
     pub async fn get(&self, url: &str) -> Result<(u16, Vec<u8>)> {
         let path = self.root.as_ref().map(|root| root.join("covers").join(file_name(url)));
         if let Some(path) = path.clone()
@@ -309,7 +309,7 @@ impl Covers {
 pub mod tests {
     use super::*;
 
-    /// Eigener Ordner je Test, verschwindet am Ende.
+    /// Temporary directory scoped to one test.
     pub struct Temp(pub PathBuf);
 
     impl Temp {
@@ -327,7 +327,7 @@ pub mod tests {
     }
 
     fn list() -> TrackList {
-        let track = Track { uri: "spotify:track:1".into(), name: "Müßiggang".into(), duration_ms: 5, ..Default::default() };
+        let track = Track { uri: "spotify:track:1".into(), name: "Idle Hours".into(), duration_ms: 5, ..Default::default() };
         TrackList { tag: "snap".into(), total: 3, saved: 7, tracks: vec![track] }
     }
 
@@ -346,7 +346,7 @@ pub mod tests {
             fs::write(&path, bad).unwrap();
             assert!(open().list("liked").await.is_none());
         }
-        // Eine kaputte Datei lässt sich einfach ersetzen, ohne Reste.
+        // Replacing corrupt data leaves no temporary files.
         open().put_list("liked", list()).await;
         assert!(open().list("liked").await.is_some());
         assert_eq!(fs::read_dir(temp.0.join("data")).unwrap().count(), 1);
@@ -380,7 +380,7 @@ pub mod tests {
                 let mut request = [0; 2048];
                 let read = socket.read(&mut request).await.unwrap();
                 let kind = if request[..read].starts_with(b"GET /cover") { "image/jpeg" } else { "text/html" };
-                let answer = format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: 4\r\nconnection: close\r\n\r\nBild");
+                let answer = format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: 4\r\nconnection: close\r\n\r\nData");
                 let _ = socket.write_all(answer.as_bytes()).await;
             }
         });
@@ -388,8 +388,8 @@ pub mod tests {
         let covers = Covers::new(reqwest::Client::new(), Some(temp.0.clone()));
         for (path, expected) in [("cover", 1), ("portal", 3)] {
             for _ in 0..2 {
-                assert_eq!(covers.get(&format!("{url}/{path}")).await.unwrap(), (200, b"Bild".to_vec()));
-                // Das Schreiben läuft im Hintergrund.
+                assert_eq!(covers.get(&format!("{url}/{path}")).await.unwrap(), (200, b"Data".to_vec()));
+                // Writes run in the background.
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             assert_eq!(requests.load(Ordering::SeqCst), expected);

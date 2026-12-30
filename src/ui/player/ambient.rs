@@ -1,6 +1,5 @@
-//! Bewegter Farbraum der Vollbildansicht: große, weiche Farbflecken aus dem Cover.
-//!
-//! Gerechnet wird eine kleine Textur, die die Grafikkarte weich vergrößert.
+//! Animate soft patches of cover colors in full screen.
+//! The GPU smoothly scales up a small texture.
 
 use std::{f32::consts::TAU, sync::Arc};
 
@@ -11,23 +10,23 @@ const WIDTH: usize = 96;
 const HEIGHT: usize = 54;
 const BLOBS: usize = 7;
 const GRAIN: usize = 256;
-/// Das Korn darunter scheint minimal durch. Das glättet Farbstufen feiner, als acht Bit es könnten.
+/// A faint grain underneath reduces banding beyond eight-bit precision.
 const ALPHA: u8 = 252;
 
-/// Farbe in Oklab, darin mischen sich auch gegensätzliche Töne ohne Grauschleier.
+/// Blend contrasting colors in Oklab to avoid muddy grays.
 type Lab = [f32; 3];
 
 pub struct Ambient {
     colors: [Lab; BLOBS],
     target: [Lab; BLOBS],
-    /// Eigene Zeit, die in der Pause langsamer läuft.
+    /// Animation clock that slows down during pauses.
     time: f32,
     pace: f32,
     gamma: Vec<u8>,
     jitter: Vec<f32>,
     grain: Arc<RenderImage>,
     image: Option<Arc<RenderImage>>,
-    /// Mitte und halbe Kantenlänge des Covers, gemessen an der Fensterhöhe.
+    /// Cover center and half-width relative to window height.
     halo: [f32; 3],
     dirty: bool,
 }
@@ -36,7 +35,7 @@ impl Ambient {
     pub fn new(palette: &[u32]) -> Self {
         let colors = blob_colors(palette);
         let mut random = Random(0x9e37_79b9);
-        // Summe zweier Zufallswerte: gleichmäßiges Korn ohne sichtbares Muster.
+        // Sum two random values for even grain without a visible pattern.
         let jitter = (0..WIDTH * HEIGHT * 3).map(|_| random.next() - random.next()).collect();
         let grain = image(GRAIN, GRAIN, |_, pixel| {
             let value = ((random.next() + random.next()) * 127.5) as u8;
@@ -60,7 +59,7 @@ impl Ambient {
         self.target = blob_colors(palette);
     }
 
-    /// Farben noch auf dem Weg zum neuen Cover?
+    /// Are the colors still transitioning to the new cover?
     pub fn settling(&self) -> bool {
         self.colors.iter().flatten().zip(self.target.iter().flatten()).any(|(a, b)| (a - b).abs() > 0.002)
     }
@@ -82,7 +81,7 @@ impl Ambient {
         }
     }
 
-    /// `cover`: Fläche des Covers, sie bekommt einen weichen Schein.
+    /// `cover` defines the area receiving a soft glow.
     pub fn paint(&mut self, bounds: Bounds<Pixels>, cover: Bounds<Pixels>, window: &mut Window) {
         let tile = px(GRAIN as f32 / window.scale_factor());
         let mut y = bounds.top();
@@ -107,7 +106,7 @@ impl Ambient {
             }
         }
         if let Some(image) = &self.image {
-            // Der Rand der Textur bleibt außerhalb, dort mischen sich fremde Bilder hinein.
+            // Exclude texture edges to prevent bleeding from adjacent images.
             let texel = size(bounds.size.width / (WIDTH - 2) as f32, bounds.size.height / (HEIGHT - 2) as f32);
             let area = Bounds::new(
                 point(bounds.left() - texel.width, bounds.top() - texel.height),
@@ -117,7 +116,7 @@ impl Ambient {
         }
     }
 
-    /// Gibt die Texturen frei.
+    /// Release the textures.
     pub fn release(&mut self, window: &mut Window) {
         let _ = window.drop_image(self.grain.clone());
         if let Some(image) = self.image.take() {
@@ -130,7 +129,7 @@ impl Ambient {
         let wide = aspect.max(0.5);
         let blobs: [(f32, f32, f32); BLOBS] = std::array::from_fn(|i| {
             let n = i as f32;
-            // Rundum verteilt, jede mit eigenem Takt, damit sich nichts sichtbar wiederholt.
+            // Distribute patches around the center with independent periods to avoid obvious repetition.
             let angle = n / BLOBS as f32 * TAU * 2. + t * (0.045 + n * 0.004) * if i % 2 == 0 { 1. } else { -1. };
             let reach = 0.62 + 0.24 * (t * (0.11 + n * 0.013) + n * 2.1).sin();
             let radius = 0.50 + 0.07 * (t * (0.31 + n * 0.037) + n * 1.7).sin() + 0.02 * (t * 1.3 + n * 2.4).sin();
@@ -144,7 +143,7 @@ impl Ambient {
         image(WIDTH, HEIGHT, |index, pixel| {
             let u = ((index % WIDTH) as f32 + 0.5) / WIDTH as f32 * 2. - 1.;
             let v = ((index / WIDTH) as f32 + 0.5) / HEIGHT as f32 * 2. - 1.;
-            // Verbogener Raum: aus runden Flecken werden ineinanderfließende Schlieren.
+            // Warp coordinates to turn circles into flowing streaks.
             let (x, y) = (u * wide * 0.5, v * 0.5);
             let x = x + 0.13 * (y * 5.1 + t * 0.23).sin() + 0.05 * (y * 10.3 - t * 0.31).sin();
             let y = y + 0.12 * (x * 4.3 - t * 0.19).sin() + 0.05 * (x * 8.7 + t * 0.27).sin();
@@ -158,10 +157,10 @@ impl Ambient {
                     *sum += c * weight;
                 }
             }
-            // Zum Rand und nach unten dunkler, dort stehen Schrift und Regler.
+            // Darken the edges and bottom behind text and controls.
             let edge = (u * u * 0.55 + v * v * 0.45).min(1.);
             let shade = (1. - 0.36 * edge * edge) * (1. - 0.24 * (v * 0.5 + 0.5));
-            // Schein um das Cover, als Teil der Textur, damit er keine Stufen bildet.
+            // Bake the cover glow into the texture to avoid banding.
             let outside = |at: f32, center: f32| ((at - center).abs() - halo_size * 0.5).max(0.);
             let gap = outside(u * wide * 0.5, halo_x).hypot(outside(v * 0.5, halo_y));
             let near = glow_strength * (-gap * gap * 26.).exp();
@@ -182,18 +181,18 @@ impl Ambient {
     }
 }
 
-/// Bild in der Reihenfolge Blau, Grün, Rot, Deckkraft.
+/// Pixel channels in blue, green, red, alpha order.
 fn image(width: usize, height: usize, mut fill: impl FnMut(usize, &mut [u8])) -> Arc<RenderImage> {
     let mut data = vec![0; width * height * 4];
     data.chunks_exact_mut(4).enumerate().for_each(|(index, pixel)| fill(index, pixel));
-    let buffer = RgbaImage::from_raw(width as u32, height as u32, data).expect("Größe passt");
+    let buffer = RgbaImage::from_raw(width as u32, height as u32, data).expect("valid size");
     Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
 }
 
 struct Random(u32);
 
 impl Random {
-    /// Wert zwischen 0 und 1.
+    /// Value between 0 and 1.
     fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
@@ -202,8 +201,7 @@ impl Random {
     }
 }
 
-/// Verteilt ein bis vier Coverfarben auf alle Flecken. Wiederholungen werden leicht abgewandelt,
-/// damit auch einfarbige Cover Tiefe bekommen.
+/// Distribute one to four cover colors across patches. Vary repeats to give monochrome covers depth.
 fn blob_colors(palette: &[u32]) -> [Lab; BLOBS] {
     let palette = if palette.is_empty() { &[0x5e5d5a][..] } else { palette };
     std::array::from_fn(|i| {
@@ -211,9 +209,9 @@ fn blob_colors(palette: &[u32]) -> [Lab; BLOBS] {
         let (chroma, mut hue) = (a.hypot(b), b.atan2(a));
         let round = i / palette.len();
         let light = [1., 0.68, 0.86, 0.56, 0.94, 0.62, 0.78][round];
-        // Hell genug zum Leuchten, dunkel genug für weiße Schrift.
+        // Bright enough to glow while keeping white text legible.
         let lifted = l.clamp(0.38, 0.68) * light;
-        // Abgedunkeltes Gelb wirkt oliv und trüb, zu Orange hin gedreht bleibt es warm.
+        // Dark yellow looks olive. Shift toward orange to preserve warmth.
         let yellow = (1. - (hue - 1.75).abs() / 0.6).max(0.);
         hue -= yellow * (l - lifted).clamp(0., 0.4) * 2.2;
         hue += [0., 0.3, -0.35, 0.15, -0.2, 0.4, -0.1][round];

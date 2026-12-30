@@ -1,4 +1,4 @@
-//! Die gesamte Oberfläche: Seitenleiste, Titelliste, Player.
+//! Main UI with sidebar, tracks and player.
 
 use std::{
     cell::Cell,
@@ -67,27 +67,27 @@ pub struct Root {
     tab: Tab,
     playlists: Vec<Playlist>,
     albums: Vec<Album>,
-    /// Erst danach ist eine leere Seitenleiste wirklich leer.
+    /// Only then can an empty sidebar be treated as genuinely empty.
     playlists_loaded: bool,
     albums_loaded: bool,
 
     view: View,
     ticket: u64,
     tracks: Vec<Track>,
-    /// Gesamtzahl, sobald bekannt. Für Platzhalterzeilen.
+    /// Total row count for placeholders, once known.
     total: Option<usize>,
-    /// Spielzeit aller geladenen Titel.
+    /// Combined duration of loaded tracks.
     duration: u64,
     found_albums: Vec<Album>,
     found_playlists: Vec<Playlist>,
     found_tab: Tab,
-    /// Treffer der vorigen Suche, die bis zur ersten Antwort gedimmt stehen bleiben.
+    /// Dim previous results until the first search response arrives.
     stale: bool,
     stale_found: bool,
-    /// Ansicht vor der Suche, dorthin führt das Leeren des Suchfelds zurück.
+    /// Return here when the search field clears.
     before_search: Option<View>,
     loading: bool,
-    /// Lädt schon so lange, dass Platzhalter sinnvoll sind.
+    /// Loading has taken long enough to show placeholders.
     skeletons: bool,
     load_error: Option<SharedString>,
     list_scroll: UniformListScrollHandle,
@@ -105,11 +105,11 @@ pub struct Root {
     liked: bool,
     volume: f32,
     before_mute: f32,
-    /// Liste, aus der gespielt wird, siehe [`View::context`].
+    /// Playback source, see [`View::context`].
     source: Option<String>,
-    /// Stand vor dem Klick auf einen Titel, bis Spotify ihn bestätigt.
+    /// Keep the pre-click state until Spotify confirms the track.
     before_play: Option<Option<Track>>,
-    /// Wirksamer Akzent: die Wahl aus den Einstellungen, sonst `cover_accent`.
+    /// Use the configured accent or fall back to `cover_accent`.
     accent: Rgba,
     cover_accent: Rgba,
 
@@ -129,8 +129,8 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new("Suchen", cx));
-        let client_id = cx.new(|cx| TextInput::new("Client-ID", cx));
+        let search = cx.new(|cx| TextInput::new("Search", cx));
+        let client_id = cx.new(|cx| TextInput::new("Client ID", cx));
         cx.subscribe(&search, |this, _, event, cx| match event {
             InputEvent::Changed => this.search_soon(cx),
             InputEvent::Submitted => this.search_now(cx),
@@ -219,7 +219,7 @@ impl Root {
         }
     }
 
-    // ---- Zustand -------------------------------------------------------
+    // State
 
     fn send(&self, command: Command) {
         let _ = self.commands.send(command);
@@ -287,7 +287,7 @@ impl Root {
                 }
                 self.load_error = Some(message.into());
             }
-            // Antworten auf Ansichten, die schon wieder verlassen wurden.
+            // Discard responses for views that are no longer open.
             Event::Tracks { .. } | Event::Found { .. } | Event::LoadFailed { .. } => return,
             Event::Context(context) => self.source = context,
             Event::NowPlaying(None) => {
@@ -335,7 +335,7 @@ impl Root {
                 }
             }
             Event::Notice(message) => self.show_notice(message.into(), cx),
-            // Darum kümmern sich library_event und player_event.
+            // Handled by `library_event` and `player_event`.
             Event::Home(_)
             | Event::PlaylistCreated(_)
             | Event::PlaylistChanged { .. }
@@ -395,7 +395,7 @@ impl Root {
             self.send(Command::Login { client_id });
             Screen::Login { error: None, waiting: true }
         } else {
-            let error = "Die Client-ID besteht aus 32 Zeichen (Ziffern und a bis f).";
+            let error = "Your Client ID must contain 32 characters (0–9 and a–f).";
             Screen::Login { error: Some(error.into()), waiting: false }
         };
         cx.notify();
@@ -423,7 +423,7 @@ impl Root {
         self.load(view, cx);
     }
 
-    /// Fragt die Ansicht an. Was schon da ist, bleibt bis zur Antwort stehen.
+    /// Request a view while keeping existing data visible until the response arrives.
     fn load(&mut self, view: View, cx: &mut Context<Self>) {
         self.ticket += 1;
         self.total = None;
@@ -433,7 +433,7 @@ impl Root {
         self.send(Command::Open { ticket: self.ticket, view: view.clone() });
         self.view = view;
         let ticket = self.ticket;
-        // Aus dem Cache kommt die Antwort fast sofort, Platzhalter würden dann nur aufblitzen.
+        // Delay placeholders to avoid flashing on fast cache hits.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
             let _ = this.update(cx, |this, cx| {
@@ -453,7 +453,7 @@ impl Root {
         self.found_playlists.clear();
     }
 
-    /// Bleibt die Bibliothek aus, sollen die Platzhalter nicht ewig pulsieren.
+    /// Stop pulsing if the library never arrives.
     fn give_up_waiting(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(20)).await;
@@ -501,7 +501,7 @@ impl Root {
         cx.notify();
     }
 
-    /// Titel der offenen Ansicht. Auf der Startseite ist das, was zuletzt lief.
+    /// Current tracks, or recently played tracks on Home.
     fn play(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         match self.view {
             View::Home => self.play_home(None, cx),
@@ -513,7 +513,7 @@ impl Root {
         cx.notify();
     }
 
-    /// Zeigt den gewählten Titel sofort, nicht erst nach der Antwort von Spotify.
+    /// Show the selected track immediately while awaiting Spotify’s response.
     fn expect(&mut self, track: Option<Track>) {
         let Some(track) = track.filter(|track| self.now.as_ref().is_none_or(|now| now.uri != track.uri)) else { return };
         let before = self.now.replace(track);
@@ -546,12 +546,12 @@ impl Root {
         }
     }
 
-    /// Kommt die laufende oder angehaltene Musik aus dieser Liste?
+    /// Does the playing or paused track come from this list?
     fn is_source(&self, view: &View) -> bool {
         self.now.is_some() && self.source.is_some() && self.source == view.context()
     }
 
-    /// Spielt eine Liste ab, ohne sie zu öffnen. Läuft sie schon, hält der Klick an.
+    /// Play a list without opening it or pause if already playing.
     fn play_view(&mut self, view: &View, cx: &mut Context<Self>) {
         if self.is_source(view) {
             self.play_pause(cx);
@@ -568,13 +568,13 @@ impl Root {
         }
     }
 
-    /// Knopf auf einem kleinen Bild. Erscheint, wenn die Maus über `group` steht.
+    /// Thumbnail button visible while hovering over `group`.
     fn cover_play(&self, view: View, group: SharedString, size: f32, radius: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let playing = self.playing && self.is_source(&view);
         div()
             .id("cover-play")
             .role(Role::Button)
-            .aria_label(if playing { "Pause" } else { "Abspielen" })
+            .aria_label(if playing { "Pause" } else { "Play" })
             .absolute()
             .top_0()
             .left_0()
@@ -652,13 +652,13 @@ impl Root {
         }
     }
 
-    // ---- Eingaben ------------------------------------------------------
+    // Input
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen != Screen::Main {
             return;
         }
-        // Gilt für jedes Textfeld, auch in Dialogen und in den Einstellungen.
+        // Applies to all text fields, including dialogs and settings.
         let typing = window.context_stack().iter().any(|context| context.contains("TextInput"));
         let ctrl = platform::main_key(&event.keystroke.modifiers);
         match self.overlay_key(event.keystroke.key.as_str(), window, cx) {
@@ -719,7 +719,7 @@ impl Root {
         cx.notify();
     }
 
-    // ---- Bausteine -----------------------------------------------------
+    // Components
 
     fn icon_button(
         &self,
@@ -737,7 +737,7 @@ impl Root {
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(if playing { "Pause" } else { "Abspielen" })
+            .aria_label(if playing { "Pause" } else { "Play" })
             .size(px(size))
             .flex_none()
             .flex()
@@ -765,7 +765,7 @@ impl Root {
     fn slider(&self, slider: Slider, value: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, label, bounds) = match slider {
             Slider::Seek => ("seek", "Position", self.seek_bounds.clone()),
-            Slider::Volume => ("volume", "Lautstärke", self.volume_bounds.clone()),
+            Slider::Volume => ("volume", "Volume", self.volume_bounds.clone()),
         };
         let dragging = matches!(self.drag, Some((active, _)) if active == slider);
         let color = if slider == Slider::Seek || dragging { self.accent } else { theme::MUTED };
@@ -821,7 +821,7 @@ impl Root {
             )
     }
 
-    // ---- Bereiche ------------------------------------------------------
+    // Sections
 
     fn render_login(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (error, waiting) = match &self.screen {
@@ -832,7 +832,7 @@ impl Root {
         let step = |text: &'static str| div().text_size(px(14.)).text_color(theme::MUTED).child(text);
         div().size_full().flex().flex_col().bg(theme::BACKGROUND).child(title_bar()).child(
             div().flex_1().flex().items_center().justify_center().child(if connecting {
-                div().text_color(theme::MUTED).child("Verbindet sich mit Spotify …")
+                div().text_color(theme::MUTED).child("Connecting to Spotify…")
             } else {
                 div()
                     .w(px(400.))
@@ -844,15 +844,15 @@ impl Root {
                             .text_size(px(28.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Mit Spotify verbinden"),
+                            .child("Connect to Spotify"),
                     )
                     .child(step(
-                        "Du brauchst Premium und die Client-ID einer eigenen Spotify-App. \
-                         Die aus Spotifast kannst du weiterverwenden.",
+                        "You need Spotify Premium and your own Spotify app’s Client ID. \
+                         You can reuse your Client ID from Spotifast.",
                     ))
                     .child(step(
-                        "Falls du eine neue anlegst: Web API auswählen und als Redirect-URI \
-                         http://127.0.0.1:8989/login eintragen.",
+                        "For a new app, enable Web API and set the redirect URI to \
+                         http://127.0.0.1:8989/login.",
                     ))
                     .child(
                         div()
@@ -886,7 +886,7 @@ impl Root {
                                 div()
                                     .id("login")
                                     .role(Role::Button)
-                                    .aria_label(if waiting { "Abbrechen" } else { "Verbinden" })
+                                    .aria_label(if waiting { "Cancel" } else { "Connect" })
                                     .h_10()
                                     .px_5()
                                     .flex()
@@ -897,9 +897,9 @@ impl Root {
                                     .hover(|s| s.opacity(0.88))
                                     .map(|s| {
                                         if waiting {
-                                            s.bg(theme::ACTIVE).child("Abbrechen")
+                                            s.bg(theme::ACTIVE).child("Cancel")
                                         } else {
-                                            s.bg(theme::TEXT).text_color(theme::SIDEBAR).child("Verbinden")
+                                            s.bg(theme::TEXT).text_color(theme::SIDEBAR).child("Connect")
                                         }
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -907,18 +907,18 @@ impl Root {
                                     })),
                             )
                             .child(if waiting {
-                                step("Bestätige beide Freigaben im Browser.").into_any_element()
+                                step("Approve both requests in your browser.").into_any_element()
                             } else {
                                 div()
                                     .id("dashboard")
                                     .role(Role::Link)
-                                    .aria_label("Spotify-Dashboard öffnen")
+                                    .aria_label("Open Spotify dashboard")
                                     .text_size(px(14.))
                                     .text_color(theme::MUTED)
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(theme::TEXT))
                                     .on_click(|_, _, cx: &mut App| cx.open_url(DASHBOARD))
-                                    .child("Spotify-Dashboard öffnen")
+                                    .child("Open Spotify dashboard")
                                     .into_any_element()
                             }),
                     )
@@ -1048,7 +1048,7 @@ fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(name).size(px(size)).flex_none().text_color(color)
 }
 
-/// Cover mit ruhiger Farbfläche als Ersatz, solange oder falls kein Bild da ist.
+/// Use a muted color while artwork is loading or unavailable.
 fn cover(url: &SharedString, seed: &str, size: f32, radius: f32) -> Div {
     let hash = seed.bytes().fold(7u32, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as u32));
     let hue = (hash % 360) as f32 / 360.;
@@ -1067,7 +1067,7 @@ fn cover(url: &SharedString, seed: &str, size: f32, radius: f32) -> Div {
         })
 }
 
-/// Großes Cover. Das kleine aus der Seitenleiste ist schon geladen und steht bis dahin dort.
+/// Use the cached sidebar thumbnail until the large cover loads.
 fn large_cover(small: &SharedString, large: &SharedString, seed: &str, size: f32, radius: f32) -> Div {
     cover(small, seed, size, radius).relative().when(!large.is_empty() && large != small, |s| {
         s.child(
@@ -1084,8 +1084,7 @@ fn liked_tile(size: f32, radius: f32) -> Div {
     div().size(px(size)).flex_none().child(img(picture).size_full().rounded(px(radius)))
 }
 
-/// Setzt neue Titel ab `start` ein. Der Rest dahinter bleibt stehen, bis alles da ist,
-/// damit beim Auffrischen nichts aus der Liste springt.
+/// Insert tracks at `start`. Keep trailing rows until loading finishes to avoid jumps during refresh.
 fn merge(list: &mut Vec<Track>, start: usize, tracks: Vec<Track>, done: bool) {
     let start = start.min(list.len());
     let end = start + tracks.len();
@@ -1123,7 +1122,7 @@ fn title_bar() -> impl IntoElement {
         .flex_none()
         .flex()
         .child(platform::drag_area(div().flex_1().h_full()))
-        // Der Mac bringt seine Knöpfe selbst mit.
+        // macOS provides native window controls.
         .when(cfg!(windows), |s| {
             s.child(button("minimize", "minimize", WindowControlArea::Min))
                 .child(button("maximize", "maximize", WindowControlArea::Max))
@@ -1131,7 +1130,7 @@ fn title_bar() -> impl IntoElement {
         })
 }
 
-/// Medientasten und die Medienanzeige des Systems.
+/// Media keys and system media controls.
 fn media_controls(window: &Window, cx: &mut Context<Root>) -> Option<MediaControls> {
     #[cfg(windows)]
     let hwnd = {
@@ -1174,8 +1173,8 @@ fn clock(ms: u32) -> String {
 fn long_duration(ms: u64) -> String {
     let minutes = ms / 60_000;
     match minutes / 60 {
-        0 => format!("{minutes} Min."),
-        hours => format!("{hours} Std. {} Min.", minutes % 60),
+        0 => format!("{minutes} min"),
+        hours => format!("{hours} hr {} min", minutes % 60),
     }
 }
 
@@ -1201,7 +1200,7 @@ mod tests {
     fn formats_durations() {
         assert_eq!(clock(136_900), "2:16");
         assert_eq!(clock(5_000), "0:05");
-        assert_eq!(long_duration(59 * 60_000), "59 Min.");
-        assert_eq!(long_duration(125 * 60_000), "2 Std. 5 Min.");
+        assert_eq!(long_duration(59 * 60_000), "59 min");
+        assert_eq!(long_duration(125 * 60_000), "2 hr 5 min");
     }
 }

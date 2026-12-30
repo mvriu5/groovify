@@ -1,4 +1,4 @@
-//! Playerleiste. Geräteauswahl, Einrichtung von Soloist und Vollbildansicht liegen in Untermodulen.
+//! Player bar with submodules for devices, Soloist setup and full screen.
 
 mod ambient;
 mod devices;
@@ -32,13 +32,13 @@ pub struct State {
     window: AnyWindowHandle,
     devices: Vec<Device>,
     menu: Option<devices::Menu>,
-    /// Angeklicktes Gerät, bis Spotify den Wechsel bestätigt.
+    /// Selected device pending confirmation from Spotify.
     pending: Option<String>,
     pending_run: u64,
     soloist: Soloist,
     key: Entity<TextInput>,
     confirm_remove: bool,
-    /// Farben und das Cover, von dem sie stammen.
+    /// Colors and their source cover.
     palette: Vec<u32>,
     palette_cover: SharedString,
     full: Option<fullscreen::Fullscreen>,
@@ -46,7 +46,7 @@ pub struct State {
 
 impl State {
     pub fn new(window: &mut Window, cx: &mut Context<Root>) -> Self {
-        let key = cx.new(|cx| TextInput::new("Schlüssel einfügen", cx).masked());
+        let key = cx.new(|cx| TextInput::new("Paste key", cx).masked());
         cx.subscribe(&key, |this, _, event, cx| match event {
             InputEvent::Changed => cx.notify(),
             InputEvent::Submitted => this.setup_soloist(cx),
@@ -136,7 +136,7 @@ impl Root {
                 self.close_fullscreen(cx);
                 self.open_device_menu(true, cx);
             }
-            // Meist die Begründung, warum ein Wechsel nicht geklappt hat.
+            // Usually explains a failed transfer.
             Event::Notice(_) => self.player.pending = None,
             Event::LoginRequired { .. } => {
                 self.close_mini(cx);
@@ -146,7 +146,7 @@ impl Root {
             }
             Event::NowPlaying(Some(track)) => {
                 self.fullscreen_track(track);
-                // Ohne Cover kommen keine neuen Farben, die alten passen aber nicht mehr.
+                // Clear stale colors when no cover is available to replace them.
                 if track.cover.is_empty() && !self.player.palette_cover.is_empty() {
                     self.player.palette.clear();
                     self.fullscreen_palette();
@@ -161,7 +161,7 @@ impl Root {
         }
     }
 
-    /// `true`, wenn die Taste hier erledigt ist oder in ein Textfeld gehört.
+    /// `true` if handled here or reserved for text input.
     pub(super) fn player_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let modifiers = event.keystroke.modifiers;
         let plain = !modifiers.control && !modifiers.alt && !modifiers.platform;
@@ -172,7 +172,7 @@ impl Root {
             "f" if plain && !typing => self.toggle_fullscreen(cx),
             "escape" if full => self.close_fullscreen(cx),
             "escape" if self.player.menu.is_some() => self.player.menu = None,
-            // Die Suche liegt gerade unsichtbar darunter.
+            // Search is hidden underneath.
             "k" | "f" if platform::main_key(&modifiers) && full => {}
             "up" | "down" if platform::main_key(&modifiers) && self.player.volume_locked() => {}
             "escape" => return false,
@@ -196,15 +196,15 @@ impl Root {
         let repeat_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
         let track = div().w(relative(0.27)).flex_none().min_w_0().flex().items_center().gap_3().map(|s| {
             let Some(now) = &self.now else {
-                return s.child(div().text_size(px(13.)).text_color(theme::FAINT).truncate().child("Nichts ausgewählt"));
+                return s.child(div().text_size(px(13.)).text_color(theme::FAINT).truncate().child("Nothing selected"));
             };
             let heart = if self.liked { "heart-filled" } else { "heart" };
-            let label = if self.liked { "Aus Lieblingssongs entfernen" } else { "Zu Lieblingssongs hinzufügen" };
+            let label = if self.liked { "Remove from Liked Songs" } else { "Add to Liked Songs" };
             s.child(
                 div()
                     .id("cover")
                     .role(Role::Button)
-                    .aria_label("Vollbild")
+                    .aria_label("Full screen")
                     .group("cover")
                     .relative()
                     .flex_none()
@@ -262,21 +262,21 @@ impl Root {
                             .items_center()
                             .gap_3()
                             .child(self.icon_button(
-                                "shuffle", "Zufallswiedergabe", "shuffle", toggle(self.shuffle), cx,
+                                "shuffle", "Shuffle", "shuffle", toggle(self.shuffle), cx,
                                 Self::toggle_shuffle,
                             ))
-                            .child(self.icon_button("previous", "Zurück", "prev", theme::TEXT, cx, |this, _| {
+                            .child(self.icon_button("previous", "Previous", "prev", theme::TEXT, cx, |this, _| {
                                 this.send(Command::Previous)
                             }))
                             .child(
                                 self.play_button("play", 38., self.playing, theme::TEXT)
                                     .on_click(cx.listener(|this, _, _, cx| this.play_pause(cx))),
                             )
-                            .child(self.icon_button("next", "Weiter", "next", theme::TEXT, cx, |this, _| {
+                            .child(self.icon_button("next", "Next", "next", theme::TEXT, cx, |this, _| {
                                 this.send(Command::Next)
                             }))
                             .child(self.icon_button(
-                                "repeat", "Wiederholen", repeat_icon, toggle(self.repeat != Repeat::Off), cx,
+                                "repeat", "Repeat", repeat_icon, toggle(self.repeat != Repeat::Off), cx,
                                 Self::cycle_repeat,
                             )),
                     )
@@ -302,7 +302,7 @@ impl Root {
             .child(bar)
     }
 
-    /// Rechte Seite: Geräte, Lautstärke, Vollbild.
+    /// Devices, volume and full screen on the right.
     fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let locked = self.player.volume_locked();
         let open = self.player.menu.is_some();
@@ -313,7 +313,7 @@ impl Root {
                     .id("volume-locked")
                     .opacity(0.42)
                     .cursor_not_allowed()
-                    .tooltip(tip("Lautstärke bitte direkt am Gerät regeln"))
+                    .tooltip(tip("Adjust the volume on your device"))
                     .child(div().size_8().flex_none().flex().items_center().justify_center().child(glyph(
                         "volume",
                         18.,
@@ -323,7 +323,7 @@ impl Root {
                     .into_any_element();
             }
             let icon = if self.volume > 0. { "volume" } else { "mute" };
-            s.child(self.icon_button("mute", "Stummschalten", icon, theme::MUTED, cx, Self::toggle_mute))
+            s.child(self.icon_button("mute", "Mute", icon, theme::MUTED, cx, Self::toggle_mute))
                 .child(self.slider(Slider::Volume, self.volume, cx))
                 .into_any_element()
         });
@@ -338,7 +338,7 @@ impl Root {
             .child(
                 self.icon_button(
                     "devices",
-                    "Gerät auswählen",
+                    "Select a device",
                     "devices",
                     if open || remote { self.accent } else { theme::MUTED },
                     cx,
@@ -347,9 +347,9 @@ impl Root {
                 .when(open, |s| s.bg(theme::ACTIVE)),
             )
             .child(volume)
-            .child(self.icon_button("mini", "Mini-Player", "mini",
-                if self.player.mini.is_some() { self.accent } else { theme::MUTED }, cx, Self::toggle_mini).tooltip(tip("Mini-Player")))
-            .child(self.icon_button("fullscreen", "Vollbild", "expand", theme::MUTED, cx, Self::open_fullscreen))
+            .child(self.icon_button("mini", "Mini player", "mini",
+                if self.player.mini.is_some() { self.accent } else { theme::MUTED }, cx, Self::toggle_mini).tooltip(tip("Mini player")))
+            .child(self.icon_button("fullscreen", "Full screen", "expand", theme::MUTED, cx, Self::open_fullscreen))
     }
 }
 

@@ -1,14 +1,14 @@
-//! Titellisten: Lieblingssongs, Playlists, Alben und Suchergebnisse.
+//! Track lists for Liked Songs, playlists, albums and search results.
 
 use super::*;
 use sidebar::tab_button;
 
-/// Wo eine Titelzeile steht.
+/// Location of a track row.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Place {
-    /// In der offenen Ansicht, mit Albumspalte wenn Platz ist.
+    /// Current view, with an album column when space permits.
     List { wide: bool },
-    /// Unter „Oft gehört“ auf der Startseite.
+    /// On repeat section on Home.
     Top,
 }
 
@@ -17,7 +17,7 @@ impl Root {
         if self.settings.compact { 42. } else { 54. }
     }
 
-    /// Zeilen der Liste, beim Laden mit Platzhaltern bis zur bekannten Gesamtzahl.
+    /// Pad rows with placeholders up to the known total while loading.
     fn rows(&self) -> usize {
         let loaded = self.tracks.len();
         if !self.loading || self.stale {
@@ -30,7 +30,7 @@ impl Root {
         self.total.unwrap_or(if loaded == 0 { expected } else { loaded }).max(loaded)
     }
 
-    /// Farbverlauf hinter dem Kopf einer Ansicht.
+    /// Gradient behind the view header.
     pub(super) fn backdrop(&self) -> Div {
         let idle = self.now.is_none() && self.settings.accent.is_none() && self.view == View::Liked;
         let glow = if idle { Rgba { a: 0.2, ..rgb(theme::LIKED) } } else { Rgba { a: 0.13, ..self.accent } };
@@ -43,7 +43,7 @@ impl Root {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (kind, title, detail, tile) = match &self.view {
-            View::Liked => ("Sammlung", "Lieblingssongs".into(), None, liked_tile(112., 10.)),
+            View::Liked => ("Library", "Liked Songs".into(), None, liked_tile(112., 10.)),
             View::Playlist(p) => {
                 let art = large_cover(&p.cover, &p.cover_large, &p.name, 112., 10.);
                 ("Playlist", p.name.clone(), Some(p.owner.clone()), art)
@@ -52,7 +52,7 @@ impl Root {
                 let art = large_cover(&a.cover, &a.cover_large, &a.name, 112., 10.);
                 ("Album", a.name.clone(), Some(a.artists.clone()), art)
             }
-            View::Search(query) => ("Suche", query.clone(), None, div()),
+            View::Search(query) => ("Search", query.clone(), None, div()),
             View::Home | View::Settings => return div(),
         };
         let is_search = matches!(self.view, View::Search(_));
@@ -63,13 +63,13 @@ impl Root {
             _ => self.total,
         };
         if let Some(count) = known.filter(|count| *count > 0 && !is_search) {
-            meta.push(format!("{count} Titel"));
+            meta.push(format!("{count} {}", if count == 1 { "track" } else { "tracks" }));
         }
         if !self.loading && self.duration > 0 && !is_search {
             meta.push(long_duration(self.duration));
         }
         let waiting = !is_search && self.loading && self.skeletons && known.is_none();
-        // Aus der Suche gespielt gibt es keine Liste, dort zählt der Titel.
+        // Search playback has no list context, so compare the track.
         let mine = match &self.source {
             Some(_) => self.is_source(&self.view),
             None => self.now.as_ref().is_some_and(|n| self.tracks.iter().any(|t| t.uri == n.uri)),
@@ -122,7 +122,7 @@ impl Root {
                     }),
             )
             .when_some(playlist, |s, playlist| {
-                s.child(round_button("playlist-more", "Mehr zur Playlist", "more", 20., theme::MUTED).on_click(
+                s.child(round_button("playlist-more", "Playlist options", "more", 20., theme::MUTED).on_click(
                     cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.open_menu(event.position(), menu::Target::Playlist(playlist.clone()), window, cx)
                     }),
@@ -130,7 +130,7 @@ impl Root {
             })
             .when(!self.tracks.is_empty(), |s| {
                 s.child(
-                    round_button("shuffle-all", "Zufallswiedergabe", "shuffle", 20., shuffle)
+                    round_button("shuffle-all", "Shuffle", "shuffle", 20., shuffle)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx))),
                 )
                 .child(self.play_button("play-all", 48., mine && self.playing, self.accent).on_click(cx.listener(
@@ -139,14 +139,14 @@ impl Root {
             })
     }
 
-    /// Gefundene Alben und Playlists als eine Reihe, umschaltbar wie in der Seitenleiste.
+    /// Show matching albums and playlists in a single tabbed row like the sidebar.
     fn render_found(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (albums, playlists) = (!self.found_albums.is_empty(), !self.found_playlists.is_empty());
         let waiting = !albums && !playlists && self.loading && self.tracks.is_empty();
         if !matches!(self.view, View::Search(_)) || !(albums || playlists || waiting) {
             return None;
         }
-        // Ohne Treffer im gewählten Reiter zeigt die Reihe den anderen.
+        // Switch tabs if only the other tab has results.
         let shown = match self.found_tab {
             Tab::Albums if !albums => Tab::Playlists,
             Tab::Playlists if !playlists => Tab::Albums,
@@ -271,7 +271,7 @@ impl Root {
         let number = div()
             .id("start")
             .role(Role::Button)
-            .aria_label(SharedString::from(format!("{} abspielen", track.name)))
+            .aria_label(SharedString::from(format!("Play {}", track.name)))
             .relative()
             .w_8()
             .h_8()
@@ -310,7 +310,7 @@ impl Root {
             );
         let menu_open = self.menu_row() == Some((index, &track.uri));
         let (for_button, for_row) = (track.clone(), track.clone());
-        let more = round_button("more", "Mehr zum Titel", "more", 17., theme::MUTED)
+        let more = round_button("more", "Track options", "more", 17., theme::MUTED)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.open_menu(event.position(), menu::Target::track(for_button.clone(), index), window, cx);
@@ -394,7 +394,7 @@ impl Root {
     }
 
     fn render_row(&self, index: usize, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        // Die Liste misst Zeilen ohne feste Breite, der Rand gehört deshalb nach außen.
+        // Keep margins outside because the list measures rows without a fixed width.
         let outer = div().w_full().px_3();
         let in_album = matches!(self.view, View::Album(_));
         match self.tracks.get(index) {
@@ -413,14 +413,14 @@ impl Root {
         let message: Option<SharedString> = match &self.view {
             _ if self.load_error.is_some() || !empty => None,
             View::Search(_) if !self.found_albums.is_empty() || !self.found_playlists.is_empty() => {
-                Some("Dazu gibt es keine einzelnen Titel.".into())
+                Some("No individual tracks available.".into())
             }
-            View::Search(_) => Some("Dazu gibt es nichts. Versuch es mit weniger Wörtern.".into()),
-            View::Liked => Some("Titel, die du mit dem Herz markierst, landen hier.".into()),
+            View::Search(_) => Some("No results. Try fewer words.".into()),
+            View::Liked => Some("Click the heart on a track to save it here.".into()),
             View::Playlist(p) if p.own => {
-                Some("Noch leer. Klick mit rechts auf einen Titel und wähle „Zu Playlist hinzufügen“.".into())
+                Some("This playlist is empty. Right-click a track and choose “Add to playlist”.".into())
             }
-            _ => Some("Hier sind noch keine Titel.".into()),
+            _ => Some("No tracks here yet.".into()),
         };
         self.backdrop()
             .child(title_bar())
@@ -446,7 +446,7 @@ impl Root {
             )
     }
 
-    /// Fehlermeldung mit der Möglichkeit, es noch einmal zu versuchen.
+    /// Error message with a retry action.
     pub(super) fn render_load_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let error = self.load_error.clone()?;
         let row = div()
@@ -460,7 +460,7 @@ impl Root {
             .text_color(theme::MUTED)
             .child(div().min_w_0().child(error))
             .child(
-                text_button("retry", "Erneut versuchen", ButtonStyle::Quiet)
+                text_button("retry", "Try again", ButtonStyle::Quiet)
                     .on_click(cx.listener(|this, _, _, cx| this.load(this.view.clone(), cx))),
             );
         Some(row.into_any_element())

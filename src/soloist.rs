@@ -1,4 +1,4 @@
-//! Spotify Soloist: Spotifys eigener Abspieldienst, der auf diesem Rechner als Connect-Gerät läuft.
+//! Spotify Soloist runs locally as a Connect device.
 
 use std::{
     convert::Infallible,
@@ -25,13 +25,13 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use crate::platform::{Announcement, Job, SOLOIST_DOWNLOAD, SOLOIST_EXE, contain, prepare, unpack};
 use crate::model::{Normalization, Repeat, Soloist, Track, cover_at};
 
-/// Unter diesem Namen erscheint das Gerät in Spotify.
+/// Device name shown in Spotify.
 pub const NAME: &str = "Groovify";
 
-/// Jede Version läuft 90 Tage und beendet sich danach mit diesem Code.
+/// Each version exits with this code after 90 days.
 const EXPIRED: i32 = 10;
 
-/// Ordner mit Programm, Anmeldung und Zwischenspeicher.
+/// Directory for the executable, credentials and cache.
 #[derive(Clone)]
 pub struct Folder(PathBuf);
 
@@ -52,7 +52,7 @@ impl Folder {
         self.0.join("cache")
     }
 
-    /// Merkt sich, dass die Kopplung schon einmal geklappt hat.
+    /// Remember successful pairing across restarts.
     fn paired(&self) -> PathBuf {
         self.0.join("paired")
     }
@@ -69,16 +69,16 @@ impl Folder {
         std::fs::read_to_string(self.data().join("ws.port")).ok()?.trim().parse().ok()
     }
 
-    /// Löscht alles samt Schlüssel und Anmeldung. Soloist muss dafür beendet sein.
+    /// Stop Soloist before deleting everything including the key and credentials.
     pub async fn remove(&self) -> Result<()> {
-        // Windows gibt die Dateien eines beendeten Programms erst kurz danach frei.
+        // Windows may briefly lock files after process exit.
         for _ in 0..20 {
             if !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok() {
                 return Ok(());
             }
             sleep(Duration::from_millis(100)).await;
         }
-        bail!("Der Schlüssel ließ sich nicht löschen.")
+        bail!("Couldn’t delete the key.")
     }
 }
 
@@ -89,11 +89,11 @@ pub fn valid_key(key: &str) -> bool {
 pub enum Update {
     State(Soloist),
     Message(Message),
-    /// Die Verbindung ist weg, der letzte Stand gilt nicht mehr.
+    /// Connection lost. Discard stale state.
     Disconnected,
 }
 
-/// Läuft, bis der Wert verworfen wird.
+/// Run until dropped.
 pub struct Service {
     pub updates: UnboundedReceiver<Update>,
     pub normalization: Normalization,
@@ -102,7 +102,7 @@ pub struct Service {
 }
 
 impl Service {
-    /// `key` wird nur gebraucht, solange noch keiner hinterlegt ist oder er ersetzt werden soll.
+    /// Supply `key` only for initial setup or replacement.
     pub fn start(folder: Folder, key: Option<String>, volume: f32, normalization: Normalization) -> Self {
         let (sender, updates) = unbounded_channel();
         let (commands, command_receiver) = unbounded_channel();
@@ -139,7 +139,7 @@ struct Options {
     folder: Folder,
     volume: f32,
     normalization: Normalization,
-    /// Wartet Soloist gerade auf die Kopplung?
+    /// Is Soloist waiting for pairing?
     pairing: AtomicBool,
 }
 
@@ -161,7 +161,7 @@ impl Options {
         }
         let (mut fresh, mut failures) = (false, 0);
         loop {
-            let _ = updates.send(Update::State(Soloist::Working("Startet Soloist …".into())));
+            let _ = updates.send(Update::State(Soloist::Working("Starting Soloist…".into())));
             let started = Instant::now();
             let (code, error) = self.run(updates, &mut commands).await?;
             let _ = updates.send(Update::Disconnected);
@@ -169,7 +169,7 @@ impl Options {
                 (fresh, failures) = (false, 0);
             }
             if code == Some(EXPIRED) {
-                ensure!(!fresh, "Spotify bietet gerade keine aktuelle Version von Soloist an.");
+                ensure!(!fresh, "Spotify isn’t offering a current version of Soloist.");
                 download(folder, updates).await?;
                 fresh = true;
                 continue;
@@ -180,7 +180,7 @@ impl Options {
         }
     }
 
-    /// Ein Lauf des Programms. Gibt Exit-Code und letzte Fehlermeldung zurück.
+    /// Run once and return the exit code and last error.
     async fn run(
         &self,
         updates: &UnboundedSender<Update>,
@@ -199,7 +199,7 @@ impl Options {
             .arg(self.folder.cache())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().context("Soloist ließ sich nicht starten.")?;
+        let mut child = command.spawn().context("Couldn’t start Soloist.")?;
         let job = contain(&child)?;
         let error = Arc::new(Mutex::new(String::new()));
         let mut logs = [
@@ -211,7 +211,7 @@ impl Options {
             never = self.talk(updates, commands) => match never {},
             never = self.announce(&job) => match never {},
         };
-        // Beendet auch den Hilfsprozess, der sonst die Ausgabe offen hält.
+        // Terminate the helper too so it releases the output stream.
         drop(job);
         for log in &mut logs {
             let _ = timeout(Duration::from_millis(500), log).await;
@@ -220,7 +220,7 @@ impl Options {
         Ok((status.code(), error))
     }
 
-    /// Meldet Soloist im Netzwerk an, solange er auf die Kopplung wartet.
+    /// Advertise Soloist on the network while awaiting pairing.
     async fn announce(&self, job: &Job) -> Infallible {
         self.pairing.store(false, Ordering::Relaxed);
         let mut announcement = None;
@@ -234,7 +234,7 @@ impl Options {
         }
     }
 
-    /// Hält die WebSocket-Verbindung, solange das Programm läuft.
+    /// Maintain the WebSocket while the process runs.
     async fn talk(&self, updates: &UnboundedSender<Update>, commands: &mut UnboundedReceiver<Value>) -> Infallible {
         let state = |state| {
             self.pairing.store(matches!(state, Soloist::NeedsPairing { .. }), Ordering::Relaxed);
@@ -250,15 +250,15 @@ impl Options {
             let Some((mut socket, _)) = socket else {
                 if patience.is_some_and(|until| until < Instant::now()) {
                     patience = None;
-                    state(Soloist::Failed("Soloist antwortet nicht.".into()));
+                    state(Soloist::Failed("Soloist isn’t responding.".into()));
                 }
                 sleep(Duration::from_millis(100)).await;
                 continue;
             };
             patience = None;
-            // Was für eine alte Verbindung gedacht war, ist überholt.
+            // Discard commands intended for an old connection.
             while commands.try_recv().is_ok() {}
-            // Nach dem Start meldet sich Soloist erst noch an. So lange nicht nach der Kopplung fragen.
+            // Wait for sign-in before checking pairing status.
             let mut login_until = None;
             loop {
                 let login_over = async {
@@ -282,7 +282,7 @@ impl Options {
                                     }
                                 } else if self.folder.paired().exists() {
                                     login_until = Some(Instant::now() + Duration::from_secs(15));
-                                    state(Soloist::Working("Verbindet mit Spotify …".into()));
+                                    state(Soloist::Working("Connecting to Spotify…".into()));
                                 } else {
                                     state(pairing());
                                 }
@@ -316,15 +316,15 @@ fn program(folder: &Folder) -> Command {
     command
 }
 
-/// Lädt die aktuelle Version von Spotify und ersetzt die vorhandene.
+/// Download the latest version from Spotify and replace the installed copy.
 async fn download(folder: &Folder, updates: &UnboundedSender<Update>) -> Result<()> {
-    const FAILED: &str = "Soloist ließ sich nicht herunterladen.";
+    const FAILED: &str = "Couldn’t download Soloist.";
     let progress = |percent: u64| {
-        let text = format!("Lädt Soloist herunter … {percent} %");
+        let text = format!("Downloading Soloist… {percent}%");
         let _ = updates.send(Update::State(Soloist::Working(text.into())));
     };
     progress(0);
-    // Ohne Umleitungen kommt die Datei sicher von Spotify.
+    // Disallow redirects to keep the download on Spotify’s server.
     let http = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -344,13 +344,13 @@ async fn download(folder: &Folder, updates: &UnboundedSender<Update>) -> Result<
         }
     }
     let exe = folder.exe();
-    tokio::task::spawn_blocking(move || unpack(&archive, &exe)).await?.context("Soloist ließ sich nicht entpacken.")
+    tokio::task::spawn_blocking(move || unpack(&archive, &exe)).await?.context("Couldn’t extract Soloist.")
 }
 
-/// Übergibt den Schlüssel über die Standardeingabe, damit er in keiner Prozessliste steht.
+/// Pass the key via stdin to keep it out of process listings.
 async fn save_key(folder: &Folder, key: &str) -> Result<()> {
-    const FAILED: &str = "Der Schlüssel ließ sich nicht speichern.";
-    // Ein gerade beendeter Soloist hält den Ordner noch kurz gesperrt.
+    const FAILED: &str = "Couldn’t save the key.";
+    // Soloist can briefly lock the directory after exit.
     for _ in 0..5 {
         let mut command = program(folder);
         command.args(["setup-api-key", "-D"]).arg(folder.data());
@@ -368,7 +368,7 @@ async fn save_key(folder: &Folder, key: &str) -> Result<()> {
     bail!(FAILED)
 }
 
-/// Liest die Ausgabe mit, damit Soloist nicht blockiert, und merkt sich den letzten Fehler.
+/// Drain output to prevent blocking and remember the last error.
 async fn watch_log(
     output: Option<impl AsyncRead + Unpin>,
     error: Arc<Mutex<String>>,
@@ -381,7 +381,7 @@ async fn watch_log(
         if line.starts_with("Error:") {
             *error.lock().unwrap() = line.trim().to_string();
         } else if line.contains("login failed") {
-            let text = "Soloist konnte sich nicht anmelden. Prüfe, ob der Schlüssel stimmt.";
+            let text = "Soloist couldn’t sign in. Check your key.";
             let _ = updates.send(Update::State(Soloist::Failed(text.into())));
         }
     }
@@ -389,11 +389,11 @@ async fn watch_log(
 
 fn explain(error: &str) -> &'static str {
     if error.contains("another session is running") {
-        "Soloist läuft schon in einem anderen Groovify-Fenster."
+        "Soloist is already running in another Groovify window."
     } else if error.contains("API key") {
-        "Der Schlüssel für Soloist fehlt. Hinterlege ihn noch einmal."
+        "Missing Soloist key. Please enter it again."
     } else {
-        "Soloist ist unerwartet beendet worden."
+        "Soloist quit unexpectedly."
     }
 }
 
@@ -418,14 +418,14 @@ pub struct Position {
 }
 
 impl Position {
-    /// Rechnet die Meldung auf jetzt hoch.
+    /// Extrapolate the reported position to the present.
     pub fn now(&self) -> u32 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.at(now)
     }
 
     fn at(&self, now_ms: u64) -> u32 {
-        // Unglaubwürdige Zeitstempel nicht mitrechnen.
+        // Ignore implausible timestamps.
         let elapsed = now_ms.checked_sub(self.timestamp_ms).filter(|ms| *ms < 3_600_000).unwrap_or(0);
         self.position_ms + (elapsed as f64 * self.speed.clamp(0., 4.)) as u32
     }
@@ -482,7 +482,7 @@ fn parse_context(context: &Value) -> Option<String> {
 }
 
 fn is_playing(status: &Value) -> bool {
-    // Beim Puffern geht es gleich weiter, das ist keine Pause.
+    // Playback resumes after buffering. Keep the playing state.
     status == "playing" || status == "buffering"
 }
 
@@ -518,7 +518,7 @@ fn parse_entity(item: &Value) -> Option<Track> {
     Some(Track {
         uri: uri.to_string().into(),
         name: name(item).into(),
-        // Folgen haben keine Künstler, dort steht die Sendung.
+        // Episodes use the show name in place of artists.
         artists: if creators.is_empty() { name(parent) } else { creators.join(", ") }.into(),
         album: name(parent).into(),
         album_id: parent["uri"].as_str().and_then(|uri| uri.strip_prefix("spotify:album:")).unwrap_or_default().to_string().into(),
@@ -539,8 +539,8 @@ mod tests {
             "position": {"position_ms": 1000, "timestamp_ms": 5000, "speed": 1.0},
             "options": {"shuffle": true, "repeat": "track", "playback_speed": 1.0},
             "item": {"uri": "spotify:track:1", "entity_type": "track", "decorations": {
-                "identity": {"name": "Lied"},
-                "visual_identity": {"cover": [{"url": "groß", "size": "large"}, {"url": image, "size": "small"}]},
+                "identity": {"name": "Song"},
+                "visual_identity": {"cover": [{"url": "large", "size": "large"}, {"url": image, "size": "small"}]},
                 "parent": {"entity": {"uri": "spotify:album:2", "decorations": {"identity": {"name": "Album"}}}},
                 "creators": [
                     {"entity": {"decorations": {"identity": {"name": "X"}}}},
@@ -551,15 +551,15 @@ mod tests {
         });
         let Some(Message::State { active, playing, track: Some(track), position, volume, modes, .. }) = parse(&state.to_string())
         else {
-            panic!("kein Zustand")
+            panic!("no state")
         };
         assert!(active && playing);
-        assert_eq!((track.name.as_ref(), track.artists.as_ref(), track.album.as_ref()), ("Lied", "X, Y", "Album"));
+        assert_eq!((track.name.as_ref(), track.artists.as_ref(), track.album.as_ref()), ("Song", "X, Y", "Album"));
         assert_eq!((track.album_id.as_ref(), track.duration_ms), ("2", 180_000));
         assert_eq!(track.cover.as_ref(), format!("https://i.scdn.co/image/ab67616d00004851{}", "a".repeat(24)));
         assert_eq!((volume, modes), (0.4, Modes { shuffle: true, repeat: Repeat::One }));
         assert_eq!(position.at(7000), 3000);
-        // Uhr geht nach oder Zeitstempel fehlt.
+        // Clock behind or timestamp missing.
         assert_eq!(position.at(4000), 1000);
         assert_eq!(Position { timestamp_ms: 0, ..position }.at(1_800_000_000_000), 1000);
     }
@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(parse(r#"{"type":"track_changed","item":{"uri":"","entity_type":""}}"#), Some(Message::Track(None)));
         assert_eq!(parse(r#"{"type":"error","message":"command requires authentication"}"#), Some(Message::Error));
         assert_eq!(parse(r#"{"type":"command_result","command":"play"}"#), None);
-        assert_eq!(parse("kein json"), None);
+        assert_eq!(parse("invalid JSON"), None);
     }
 
     #[test]
@@ -605,7 +605,7 @@ mod tests {
         commands.send(json!({"command": "pause"})).unwrap();
         assert!(socket.next().await.unwrap().unwrap().to_text().unwrap().contains("pause"));
 
-        // Nach einem Abbruch verbindet er sich neu. Die Anmeldung war schon da, also erst abwarten.
+        // Allow time to reconnect after a disconnect because credentials already exist.
         drop(socket);
         assert!(matches!(updates.recv().await, Some(Update::Disconnected)));
         let (stream, _) = server.accept().await.unwrap();
@@ -616,7 +616,7 @@ mod tests {
         folder.remove().await.unwrap();
     }
 
-    /// Sucht wie die Spotify-App und fragt das gefundene Gerät nach seinem Namen.
+    /// Discover devices like Spotify and query the discovered device for its name.
     #[cfg(windows)]
     async fn find_in_network(id: &str) {
         let daemon = mdns_sd::ServiceDaemon::new().unwrap();
@@ -631,7 +631,7 @@ mod tests {
                 }
             }
         };
-        let port = timeout(Duration::from_secs(10), search).await.expect("Soloist im Netzwerk");
+        let port = timeout(Duration::from_secs(10), search).await.expect("Soloist on the network");
         let url = format!("http://127.0.0.1:{port}/zc?action=getInfo");
         let info: Value = reqwest::get(url).await.unwrap().json().await.unwrap();
         assert_eq!(info["remoteName"], NAME);
@@ -664,9 +664,9 @@ mod tests {
         String::from_utf8_lossy(&list.stdout).split_whitespace().map(|pid| pid.parse().unwrap()).collect()
     }
 
-    /// Lädt das echte Programm in einen Testordner: `cargo test -- --ignored`.
+    /// Download the real executable to a test directory with `cargo test -- --ignored`.
     #[tokio::test]
-    #[ignore = "lädt Soloist von Spotify herunter"]
+    #[ignore = "downloads Soloist from Spotify"]
     async fn real_soloist() {
         let folder = Folder(std::env::temp_dir().join(format!("groovify-soloist-{}", std::process::id())));
         let mut service = Service::start(folder.clone(), Some("kein-echter-schluessel".into()), 0.5, Normalization::Normal);
@@ -681,7 +681,7 @@ mod tests {
         }
         println!("{:?}", &seen[seen.len().saturating_sub(4)..]);
         assert_eq!(seen.last(), Some(&Soloist::NeedsPairing { name: NAME.into() }));
-        assert!(seen.contains(&Soloist::Working("Lädt Soloist herunter … 100 %".into())));
+        assert!(seen.contains(&Soloist::Working("Downloading Soloist… 100%".into())));
         assert!(folder.has_key() && folder.device_id().is_some());
         #[cfg(windows)]
         find_in_network(&folder.device_id().unwrap()).await;
@@ -702,13 +702,13 @@ mod tests {
 
         let pid: u32 = std::fs::read_to_string(folder.data().join("soloist.pid")).unwrap().trim().parse().unwrap();
         let helpers = helpers(pid);
-        println!("{} Hilfsprozesse", helpers.len());
+        println!("{} helper processes", helpers.len());
         assert!(exists(pid) && helpers.iter().all(|pid| exists(*pid)));
         service.stop().await;
         sleep(Duration::from_millis(500)).await;
         assert!(!exists(pid) && !helpers.iter().any(|pid| exists(*pid)));
 
-        // Ohne Schlüssel gibt Soloist auf.
+        // Soloist exits without a key.
         std::fs::remove_file(folder.data().join("credentials").join("api_key")).unwrap();
         let mut service = Service::start(folder.clone(), None, 0.5, Normalization::Off);
         let failed = async {

@@ -1,9 +1,9 @@
-//! Leitet aus einem Cover eine Akzentfarbe ab, die auf dunklem Grund lesbar ist.
+//! Extract a cover accent color legible against dark backgrounds.
 
-/// Akzentfarbe und dazu bis zu vier kräftige Farben, die stärkste zuerst.
+/// Accent and up to four vivid colors, strongest first.
 pub fn from_cover(jpeg: &[u8]) -> Option<(u32, Vec<u32>)> {
     let image = image::load_from_memory(jpeg).ok()?.to_rgb8();
-    // Farbtöne in zwölf Gruppen sammeln, kräftige Pixel zählen mehr.
+    // Group hues into twelve bins, weighting vivid pixels more heavily.
     let mut hues = [(0f32, 0f32, 0f32, 0f32); 12];
     let mut total = 0f32;
     for pixel in image.pixels() {
@@ -21,7 +21,7 @@ pub fn from_cover(jpeg: &[u8]) -> Option<(u32, Vec<u32>)> {
     hues.sort_by(|a, b| b.3.total_cmp(&a.3));
     let (r, g, b, weight) = hues[0];
     if weight / total < 0.004 {
-        // Schwarzweiß-Cover bekommen ein ruhiges Hellgrau.
+        // Use light gray for monochrome covers.
         return Some((0xd8d6d2, vec![0x8c8a86, 0x5e5d5a, 0x3b3a39]));
     }
     let (r, g, b) = (r / weight, g / weight, b / weight);
@@ -86,6 +86,6 @@ mod tests {
     #[test]
     fn grey_covers_get_neutral_accent() {
         assert_eq!(from_cover(&cover([120, 120, 120])).map(|c| c.0), Some(0xd8d6d2));
-        assert_eq!(from_cover(b"kein Bild"), None);
+        assert_eq!(from_cover(b"no image"), None);
     }
 }

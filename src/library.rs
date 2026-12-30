@@ -1,4 +1,4 @@
-//! Inhalte eines angemeldeten Kontos: zuerst aus dem Cache zeigen, dann mit Spotify abgleichen.
+//! Show cached account data first, then reconcile with Spotify.
 
 use std::{
     collections::HashMap,
@@ -21,21 +21,21 @@ use crate::{
     model::{Album, Command, Event, Home, Playlist, Track, View},
 };
 
-/// Gleichzeitige Anfragen beim Laden einer Liste.
+/// Concurrent requests per list load.
 const PARALLEL: usize = 5;
-/// So viele Titel nimmt Spotify beim Hinzufügen auf einmal an.
+/// Spotify’s limit for adding tracks in one request.
 const BATCH: usize = 100;
-/// Größere Playlists wären beim bloßen Darüberfahren zu viele Anfragen.
+/// Larger playlists would require too many requests on hover.
 const PREFETCH_MAX: u32 = 250;
 const PREFETCH_PARALLEL: usize = 2;
 const MINUTE: Duration = Duration::from_secs(60);
-/// Alben ändern sich praktisch nie.
+/// Albums rarely change.
 const ALBUM_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// Bis dahin hat Spotify meist ein neues Playlist-Bild erzeugt.
+/// Spotify usually generates a new playlist image by then.
 const REFRESH_DELAY: Duration = Duration::from_secs(8);
 
 const LIKED: &str = "liked";
-/// Kennzeichen der Lieblingssongs, wenn die Liste zuletzt genau stimmte.
+/// Fingerprint of the last verified Liked Songs list.
 const COMPLETE: &str = "complete";
 
 #[derive(Default)]
@@ -44,15 +44,15 @@ struct Library {
     albums: Option<Vec<Album>>,
     home: Option<Home>,
     playlists_loaded: Option<Instant>,
-    /// Zählt eigene Änderungen. Eine Antwort von davor ist überholt.
+    /// Count local changes to discard older responses.
     changes: u64,
 }
 
 #[derive(Default)]
 struct Prefetch {
-    /// Der Empfänger meldet sich, sobald der Vorgang endet.
+    /// The receiver signals completion.
     running: HashMap<String, watch::Receiver<()>>,
-    /// Nur der letzte Wunsch wartet, ältere sind schon überfahren.
+    /// Only the latest request waits. It supersedes earlier requests.
     waiting: Option<(String, View)>,
     done: HashMap<String, Instant>,
 }
@@ -70,7 +70,7 @@ pub struct Session {
     events: Events,
     library: Mutex<Library>,
     searches: Mutex<Lru<Arc<Found>>>,
-    /// Wann etwas zuletzt mit Spotify abgeglichen wurde.
+    /// Last sync with Spotify.
     checked: Mutex<HashMap<&'static str, Instant>>,
     prefetch: Mutex<Prefetch>,
     liked_changes: AtomicU64,
@@ -97,7 +97,7 @@ impl Session {
         })
     }
 
-    /// Nach dem Abmelden kommt aus laufenden Aufgaben nichts mehr an.
+    /// Ignore events from running tasks after sign-out.
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.store.close();
@@ -121,7 +121,7 @@ impl Session {
     }
 
     fn notice(&self, error: anyhow::Error) {
-        // Eine abgelaufene Anmeldung zeigt schon die Anmeldeseite.
+        // Expired sessions already show the sign-in page.
         if !error.is::<auth::Expired>() {
             self.send(Event::Notice(error.to_string()));
         }
@@ -160,7 +160,7 @@ impl Session {
 
     pub async fn refresh_library(&self) {
         let (playlists, albums) = tokio::join!(self.refresh_playlists(), self.refresh_albums());
-        // Auch nach einem Fehlschlag, damit ein späteres Öffnen es noch einmal versucht.
+        // Clear on failure too so opening the view again retries.
         self.library.lock().unwrap().playlists_loaded.get_or_insert_with(Instant::now);
         for error in [playlists, albums].into_iter().filter_map(Result::err) {
             self.notice(error);
@@ -169,7 +169,7 @@ impl Session {
 
     async fn refresh_playlists(&self) -> Result<()> {
         let Account { api, me } = &*self.account;
-        // Kommt eine eigene Änderung dazwischen, ist die Antwort womöglich älter als sie.
+        // A local edit may have overtaken the response.
         for _ in 0..3 {
             let (changes, expected) = {
                 let library = self.library.lock().unwrap();
@@ -213,7 +213,7 @@ impl Session {
         Ok(())
     }
 
-    /// Playlist mit dem neuesten bekannten Snapshot.
+    /// Playlist with the latest known snapshot.
     fn current(&self, view: View) -> View {
         match view {
             View::Playlist(playlist) => View::Playlist(self.playlist(&playlist.id).unwrap_or(playlist)),
@@ -238,7 +238,7 @@ impl Session {
                 if let Some(list) = &cached {
                     self.replace(ticket, 0, &list.tracks);
                 }
-                // Lädt der Eintrag schon im Hintergrund, ist Warten schneller als eine zweite Anfrage.
+                // Wait for an existing background load instead of requesting the same data twice.
                 let running = self.prefetch.lock().unwrap().running.get(key).cloned();
                 if let Some(mut running) = running {
                     let _ = running.changed().await;
@@ -261,7 +261,7 @@ impl Session {
                 self.send(Event::LoadFailed { ticket, message: error.to_string() });
             }
         }
-        // Änderungen von anderen Geräten zeigt erst die Liste der Playlists.
+        // Changes on other devices appear first in the playlist index.
         let loaded = self.library.lock().unwrap().playlists_loaded;
         if matches!(view, View::Playlist(_)) && loaded.is_some_and(|time| time.elapsed() > 5 * MINUTE) {
             self.refresh_soon(Duration::ZERO);
@@ -279,7 +279,7 @@ impl Session {
         }
     }
 
-    /// Bringt eine Titelliste auf den neuesten Stand. `cached` ist bereits zu sehen.
+    /// Refresh a track list while `cached` is visible.
     async fn load(&self, view: &View, cached: Option<&TrackList>, ticket: Option<u64>) -> Result<()> {
         let api = &self.account.api;
         match view {
@@ -302,7 +302,7 @@ impl Session {
                 let expected = known.or(cached.map(|list| list.total));
                 let fetch = |offset| api.playlist_tracks(&playlist.id, offset);
                 let (tracks, total) = self.fill(cached, ticket, expected, None, fetch).await?;
-                // Nach einer Änderung liefert Spotify manchmal kurz noch den alten Inhalt.
+                // Spotify can briefly return stale content after an edit.
                 let tag = if known.is_none_or(|known| known == total) { playlist.snapshot.as_ref() } else { "" };
                 self.store.put_list(&playlist_key(&playlist.id), TrackList::new(tag, total, tracks)).await;
                 Ok(())
@@ -336,7 +336,7 @@ impl Session {
             None => self.fill(cached, ticket, None, first, |offset| api.liked_tracks(offset)).await?,
         };
         let certain = self.liked_changes.load(Ordering::SeqCst) == changes;
-        // Eine inzwischen selbst geänderte Liste ist neuer als diese Antwort.
+        // Local changes made since the request take precedence.
         if certain {
             self.set_fresh(LIKED, true);
             if cached.is_none_or(|list| list.tag != COMPLETE || list.tracks != tracks) {
@@ -346,7 +346,8 @@ impl Session {
         Ok(())
     }
 
-    /// Lädt alle Seiten. Ohne Cache erscheinen sie einzeln, sonst am Ende nur die Unterschiede.
+    /// Load all pages. Stream uncached pages individually or send only the final differences for cached
+    /// lists.
     async fn fill<F>(
         &self,
         cached: Option<&TrackList>,
@@ -378,7 +379,7 @@ impl Session {
         self.library.lock().unwrap().home.as_ref()?.recent.first().cloned()
     }
 
-    // Startseite und Player fragen beim Start oft gleichzeitig an.
+    // Home and the player often request this simultaneously at startup.
     pub async fn history(&self) -> Result<History> {
         let mut cached = self.history.lock().await;
         if let Some((at, history)) = &*cached && at.elapsed() < MINUTE {
@@ -438,7 +439,7 @@ impl Session {
             let page = match page {
                 Ok(page) => page,
                 Err(error) if index == 0 => return Err(error),
-                // Was schon da ist, reicht. Beim nächsten Mal wird neu gesucht.
+                // Use existing results now and search again next time.
                 Err(_) => {
                     self.send(Event::Tracks { ticket, start, tracks: Vec::new(), total: Some(start), done: true });
                     return Ok(());
@@ -462,7 +463,7 @@ impl Session {
         Ok(())
     }
 
-    /// Holt eine Liste still in den Cache.
+    /// Populate the cache silently.
     pub fn prefetch(self: Arc<Self>, view: View) {
         let view = self.current(view);
         let Some(key) = list_key(&view) else { return };
@@ -486,7 +487,7 @@ impl Session {
             let (mut key, mut view) = (key, view);
             loop {
                 let cached = this.store.list(&key).await;
-                // Beim ersten Mal zeigt das Öffnen die Lieblingssongs seitenweise, darauf zu warten wäre langsamer.
+                // On first load, opening Liked Songs streams pages sooner than waiting for prefetch.
                 if cached.is_some() || !matches!(view, View::Liked) {
                     let _ = this.load(&view, cached.as_deref(), None).await;
                 }
@@ -498,7 +499,7 @@ impl Session {
                 }
                 (key, view) = next;
                 let running;
-                // Der alte Sender fällt hier weg und weckt alle, die auf den Vorgang warten.
+                // Dropping the old sender wakes all waiters.
                 (finished, running) = watch::channel(());
                 prefetch.done.insert(key.clone(), Instant::now());
                 prefetch.running.insert(key.clone(), running);
@@ -523,7 +524,7 @@ impl Session {
         }
     }
 
-    /// Änderungen an der Bibliothek, nacheinander aufgerufen.
+    /// Apply library changes sequentially.
     pub async fn edit(self: &Arc<Self>, command: Command) {
         let result = match command {
             Command::Like { uri, liked } => {
@@ -540,7 +541,7 @@ impl Session {
             Command::RemoveFromPlaylist { id, uri } => {
                 let result = self.remove(&id, &uri).await;
                 if result.is_err() {
-                    // Holt einen schon ausgeblendeten Titel zurück.
+                    // Restore a previously hidden track.
                     self.send(Event::PlaylistChanged { id });
                 }
                 result
@@ -552,7 +553,7 @@ impl Session {
         }
     }
 
-    /// Angaben zu einem Titel, falls er kürzlich irgendwo auftauchte.
+    /// Track details from recent results, if available.
     fn find(&self, uri: &str) -> Option<Track> {
         self.store
             .find(uri)
@@ -606,7 +607,7 @@ impl Session {
         })
         .await;
         self.send(Event::PlaylistChanged { id: id.into() });
-        self.send(Event::Notice(format!("In „{name}“ umbenannt.")));
+        self.send(Event::Notice(format!("Renamed to “{name}”.")));
         Ok(())
     }
 
@@ -615,7 +616,7 @@ impl Session {
         self.account.api.set_liked(&format!("spotify:playlist:{id}"), false).await?;
         self.change_playlists(|playlists| playlists.retain(|p| p.id != id)).await;
         self.store.remove(&playlist_key(id)).await;
-        self.send(Event::Notice(format!("{name} gelöscht.")));
+        self.send(Event::Notice(format!("Deleted {name}.")));
         Ok(())
     }
 
@@ -631,14 +632,14 @@ impl Session {
             .await;
             let name = self.name(id);
             self.send(Event::Notice(match added {
-                1 => format!("Zu {name} hinzugefügt."),
-                _ => format!("{added} Titel zu {name} hinzugefügt."),
+                1 => format!("Added to {name}."),
+                _ => format!("Added {added} tracks to {name}."),
             }));
         }
         result
     }
 
-    /// Anzahl der angekommenen Titel, letzter Snapshot und ein möglicher Fehler danach.
+    /// Accepted track count, latest snapshot and any subsequent error.
     async fn add_batches(&self, id: &str, uris: &[String]) -> (usize, String, Result<()>) {
         let (mut added, mut snapshot) = (0, String::new());
         for batch in uris.chunks(BATCH) {
@@ -659,15 +660,15 @@ impl Session {
             Some(())
         })
         .await;
-        self.send(Event::Notice(format!("Aus {} entfernt.", self.name(id))));
+        self.send(Event::Notice(format!("Removed from {}.", self.name(id))));
         Ok(())
     }
 
     fn name(&self, id: &str) -> String {
-        self.playlist(id).map_or("Playlist".into(), |playlist| format!("„{}“", playlist.name))
+        self.playlist(id).map_or("Playlist".into(), |playlist| format!("“{}”", playlist.name))
     }
 
-    /// Zieht den Cache nach. Gelingt das nicht, passt der Snapshot nicht mehr und die Liste lädt neu.
+    /// Update the cache. A snapshot mismatch triggers a reload if the update fails.
     async fn content_changed(
         self: &Arc<Self>,
         id: &str,
@@ -704,7 +705,7 @@ impl Session {
         let playlists = {
             let mut library = self.library.lock().unwrap();
             library.changes += 1;
-            // Noch nichts geladen: Die laufende Abfrage bemerkt die Änderung und fragt neu.
+            // The initial load will detect the change and retry.
             let Some(playlists) = &mut library.playlists else { return };
             change(playlists);
             playlists.clone()
@@ -742,8 +743,8 @@ fn list_key(view: &View) -> Option<String> {
     }
 }
 
-/// Lädt alle Seiten parallel und gibt sie in Reihenfolge weiter, die letzte mit `true`.
-/// `expected` ist die vermutete Länge, `first` eine schon geladene erste Seite.
+/// Fetch pages concurrently and forward them in order, marking the last with `true`. `expected` estimates
+/// length and `first` is a preloaded first page.
 async fn load_pages<T, F>(
     expected: Option<usize>,
     first: Option<Page<T>>,
@@ -776,14 +777,14 @@ where
     }
 }
 
-/// Ab wo sich die Listen unterscheiden.
+/// First differing position.
 fn first_difference(old: &[Track], new: &[Track]) -> Option<usize> {
     let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     (same < old.len() || same < new.len()).then_some(same)
 }
 
-/// Gleicht den Cache mit der ersten Seite ab. Neue Lieblingssongs stehen immer vorn, deshalb genügt
-/// sie, solange auch die Gesamtzahl aufgeht. `None`: Die Liste muss ganz neu geladen werden.
+/// New likes appear first, so reconcile against page one if the total also matches. Return `None` for a full
+/// reload.
 fn merge_front(cached: &TrackList, page: &Page<Track>) -> Option<Vec<Track>> {
     let same = |new: usize| {
         let rest = &page.items[new..];
@@ -808,7 +809,7 @@ fn apply_like(list: &mut TrackList, uri: &str, liked: bool, track: Option<Track>
             list.tracks.remove(position);
             list.total = list.total.saturating_sub(1);
         }
-        // Ohne Angaben zum Titel klärt es das nächste Laden.
+        // Resolve missing track details on the next load.
         (true, None, None) | (false, None, _) => list.tag.clear(),
     }
 }
@@ -826,7 +827,7 @@ pub mod tests {
 
     pub struct Server {
         pub url: String,
-        /// `METHODE /pfad?query` in der Reihenfolge des Eintreffens.
+        /// `METHOD /path?query` in arrival order.
         pub log: Arc<Mutex<Vec<String>>>,
     }
 
@@ -840,7 +841,7 @@ pub mod tests {
         query.split('&').find_map(|part| part.strip_prefix("offset=")).map_or(0, |v| v.parse().unwrap())
     }
 
-    /// Antwortet wie Spotify, frühe Seiten absichtlich später als hintere.
+    /// Simulate Spotify with deliberately delayed early pages.
     pub async fn server(answer: impl Fn(&str, &str, &str) -> (u16, Value) + Send + Sync + 'static) -> Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -915,7 +916,7 @@ pub mod tests {
         json!({"type": "track", "uri": uri(number), "name": format!("T{number}")})
     }
 
-    /// Seite aus den Titeln `0..total`, jeder zehnte lässt sich nicht abspielen.
+    /// Page of tracks in `0..total`, with every tenth track unplayable.
     fn page(query: &str, total: usize, key: &str) -> Value {
         let numbers = offset(query)..(offset(query) + PAGE).min(total);
         let items: Vec<_> = numbers.map(|n| if n % 10 == 9 { json!({key: null}) } else { json!({key: json_track(n)}) }).collect();
@@ -930,12 +931,12 @@ pub mod tests {
         TrackList::new(COMPLETE, total, numbers.into_iter().map(track).collect())
     }
 
-    /// Spielt Ereignisse nach wie die Oberfläche.
+    /// Replay events as the UI would.
     fn shown(events: &[Event]) -> (Vec<String>, bool) {
         let (mut all, mut finished) = (Vec::new(), false);
         for event in events {
             if let Event::Tracks { start, tracks, done, .. } = event {
-                assert!(*start <= all.len(), "Lücke bei {start}");
+                assert!(*start <= all.len(), "Gap at {start}");
                 all.truncate(*start);
                 all.extend(tracks.iter().map(|t| t.uri.to_string()));
                 finished = *done;
@@ -949,7 +950,7 @@ pub mod tests {
     }
 
     fn playlist(snapshot: &str, total: u32) -> Playlist {
-        Playlist { id: "p".into(), name: "Küche".into(), own: true, snapshot: snapshot.to_string().into(), total, ..Default::default() }
+        Playlist { id: "p".into(), name: "Kitchen".into(), own: true, snapshot: snapshot.to_string().into(), total, ..Default::default() }
     }
 
     fn know(session: &Session, playlist: Playlist) {
@@ -990,7 +991,7 @@ pub mod tests {
         let expect = |numbers: &[usize]| Some(numbers.iter().map(|&n| uri(n)).collect::<Vec<_>>());
         assert_eq!(uris(merge_front(&cached, &page(5, &[1, 2]))), expect(&[1, 2, 3, 4]));
         assert_eq!(uris(merge_front(&cached, &page(7, &[8, 9, 1, 2]))), expect(&[8, 9, 1, 2, 3, 4]));
-        // Weiter hinten entfernt, vorn getauscht, oder mehr Neues als auf die Seite passt.
+        // Later removal, reordered first tracks or more additions than fit on one page.
         assert_eq!(merge_front(&cached, &page(4, &[1, 2])), None);
         assert_eq!(merge_front(&cached, &page(5, &[8, 1])), None);
         assert_eq!(merge_front(&cached, &page(7, &[8, 9])), None);
@@ -1028,13 +1029,13 @@ pub mod tests {
         assert_eq!(shown(&seen), (expected.clone(), true));
         assert_eq!((count(&seen), server.take().len()), (5, 5));
 
-        // Neustart mit gleichem Snapshot: keine Anfrage.
+        // Restart with the same snapshot requires no request.
         let (second, mut events) = session(&server, &temp);
         second.clone().open(2, View::Playlist(playlist("a", 230))).await;
         let seen = drain(&mut events);
         assert_eq!((shown(&seen), count(&seen), server.take().len()), ((expected.clone(), true), 1, 0));
 
-        // Neuer Snapshot, gleicher Inhalt: geprüft, aber nichts ersetzt.
+        // New snapshot with identical contents requires verification but no replacement.
         second.open(3, View::Playlist(playlist("b", 230))).await;
         assert_eq!((count(&drain(&mut events)), server.take().len()), (1, 5));
     }
@@ -1066,20 +1067,20 @@ pub mod tests {
         let (first, mut events) = session(&server, &temp);
         first.clone().open(1, View::Liked).await;
         assert_eq!((shown(&drain(&mut events)).0.len(), server.take().len()), (108, 3));
-        // Frisch geladen beantwortet der Cache auch, ob ein Titel dabei ist.
+        // A freshly loaded cache can answer membership queries.
         first.check_liked(uri(3)).await;
         first.check_liked(uri(900)).await;
         assert!(matches!(&drain(&mut events)[..], [Event::Liked { liked: true, .. }, Event::Liked { liked: false, .. }]));
         assert!(server.take().is_empty());
 
         let (second, mut events) = session(&server, &temp);
-        // Ungeprüfter Cache darf das nicht.
+        // An unverified cache cannot.
         second.check_liked(uri(900)).await;
         assert!(matches!(&drain(&mut events)[..], [Event::Liked { liked: true, .. }]));
         server.take();
         second.clone().open(2, View::Liked).await;
         assert_eq!((count(&drain(&mut events)), server.take().len()), (1, 1));
-        // Weiter hinten fehlt etwas: neu laden, aber nur den Rest ersetzen.
+        // A later gap requires a reload but only the suffix changes.
         total.store(80, Ordering::SeqCst);
         second.set_fresh(LIKED, false);
         second.open(3, View::Liked).await;
@@ -1139,7 +1140,7 @@ pub mod tests {
         let temp = Temp::new("edits");
         let server = server(|method, path, query| match (method, path) {
             ("GET", _) => (200, page(query, 3, "item")),
-            ("POST", "/me/playlists") => (201, json!({"id": "n", "name": "Neu", "owner": {"id": "me"}, "snapshot_id": "n0"})),
+            ("POST", "/me/playlists") => (201, json!({"id": "n", "name": "New", "owner": {"id": "me"}, "snapshot_id": "n0"})),
             ("POST", _) => (201, json!({"snapshot_id": "b"})),
             ("DELETE", "/playlists/p/items") => (200, json!({"snapshot_id": "c"})),
             _ => (200, Value::Null),
@@ -1155,18 +1156,18 @@ pub mod tests {
         let seen = drain(&mut events);
         assert!(matches!(&seen[0], Event::Playlists(p) if p[0].snapshot == "b" && p[0].total == 4), "{seen:?}");
         assert!(matches!(&seen[1], Event::PlaylistChanged { id } if id == "p"));
-        assert!(matches!(&seen[2], Event::Notice(text) if text == "Zu „Küche“ hinzugefügt."));
+        assert!(matches!(&seen[2], Event::Notice(text) if text == "Added to “Kitchen”."));
         session.edit(Command::RemoveFromPlaylist { id: "p".into(), uri: uri(1) }).await;
         drain(&mut events);
-        // Die Ansicht kennt nur den alten Snapshot und bekommt trotzdem ohne Anfrage den neuen Stand.
+        // Even a view with an old snapshot gets fresh data without a request.
         server.take();
         session.clone().open(2, View::Playlist(playlist("a", 3))).await;
         assert_eq!(shown(&drain(&mut events)).0, [uri(0), uri(2)]);
         assert!(server.take().is_empty());
 
-        // Zweihundertfünfzig Titel gehen in drei Paketen raus.
+        // Send 250 tracks in three batches.
         let uris = (0..250).map(uri).collect();
-        session.edit(Command::CreatePlaylist { name: "Neu".into(), uris }).await;
+        session.edit(Command::CreatePlaylist { name: "New".into(), uris }).await;
         let seen = drain(&mut events);
         assert!(matches!(&seen[0], Event::Playlists(p) if p.len() == 2 && p[0].id == "n"));
         assert!(matches!(&seen[1], Event::PlaylistCreated(p) if p.total == 250 && p.snapshot == "b" && p.own));
@@ -1195,7 +1196,7 @@ pub mod tests {
         session.clone().open(1, view("1")).await;
         assert_eq!(shown(&drain(&mut events)), ((0..5).map(uri).collect(), true));
         tokio::time::sleep(Duration::from_millis(400)).await;
-        // „3“ wurde von „4“ verdrängt, „1“ kam nur einmal dran.
+        // “4” displaced “3” and “1” ran only once.
         let paths: Vec<_> = server.take().iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
         assert_eq!(paths.len(), 3, "{paths:?}");
         assert!(paths.contains(&"GET /playlists/4/items".to_string()));

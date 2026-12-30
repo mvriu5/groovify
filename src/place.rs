@@ -1,4 +1,4 @@
-//! Merkt sich, wo das Fenster zuletzt stand.
+//! Persist window placement.
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
@@ -12,7 +12,7 @@ pub const MIN_HEIGHT: f32 = 480.;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Place {
-    /// Kennung des Bildschirms. Sie bleibt über Neustarts gleich.
+    /// Display identifier stable across restarts.
     display: Option<String>,
     x: f32,
     y: f32,
@@ -34,7 +34,7 @@ impl Place {
         }
     }
 
-    /// Die gemerkte Stelle, solange ihre Mitte auf dem Bildschirm liegt.
+    /// Restore saved bounds if their center is on-screen.
     fn bounds(&self, screen: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let bounds = Bounds {
             origin: point(px(self.x), px(self.y)),
@@ -44,7 +44,7 @@ impl Place {
     }
 }
 
-/// Der Demo-Modus lässt die Stelle des echten Fensters in Ruhe.
+/// Keep demo placement separate from the main window.
 pub fn file(demo: bool) -> Option<PathBuf> {
     if demo {
         return Some(std::env::temp_dir().join("groovify-demo-window.json"));
@@ -52,7 +52,7 @@ pub fn file(demo: bool) -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".groovify").join("window.json"))
 }
 
-/// Wo sich das Fenster öffnet. Fehlt der Bildschirm inzwischen, dann mittig auf dem Hauptbildschirm.
+/// Center on the primary display if the original display is missing.
 pub fn restore(file: &Option<PathBuf>, cx: &App) -> (Option<DisplayId>, WindowBounds) {
     let place = Place::load(file);
     let display = place.as_ref().and_then(|place| {
@@ -68,7 +68,7 @@ pub fn restore(file: &Option<PathBuf>, cx: &App) -> (Option<DisplayId>, WindowBo
     (id, if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
-/// `normal` passt genau zum Öffnen, nennt bei angedockten Fenstern aber die Stelle vor dem Andocken.
+/// `normal` gives launch bounds but reports pre-snap bounds for snapped windows.
 fn visible(normal: Bounds<Pixels>, mut now: Bounds<Pixels>) -> Bounds<Pixels> {
     let same = |a: Pixels, b: Pixels| (a - b).abs() < px(2.);
     if same(normal.origin.x, now.origin.x)
@@ -79,7 +79,7 @@ fn visible(normal: Bounds<Pixels>, mut now: Bounds<Pixels>) -> Bounds<Pixels> {
         return normal;
     }
     if cfg!(windows) {
-        // GPUI zieht beim Öffnen den halben unteren Rand ab, obwohl oben keiner ist.
+        // GPUI subtracts half the bottom border on launch despite the missing top border.
         now.origin.y += px(4.);
     }
     now
@@ -89,12 +89,12 @@ fn current(window: &Window, cx: &App) -> Option<Place> {
     let (bounds, maximized) = match window.window_bounds() {
         WindowBounds::Windowed(normal) => (visible(normal, window.bounds()), false),
         WindowBounds::Maximized(bounds) => (bounds, true),
-        // Nach dem Vollbild steht das Fenster wieder wie vorher.
+        // Restore the previous placement after full screen.
         WindowBounds::Fullscreen(_) => return None,
     };
     let center = bounds.center();
-    // Auf dem Mac zählen die Koordinaten je Bildschirm, unter Windows über alle hinweg. Dort nennt
-    // `window.display` direkt nach einem Wechsel noch den alten.
+    // macOS uses per-display coordinates. Windows uses global coordinates and may briefly report the old
+    // `window.display`.
     let under = cx.displays().into_iter().find(|display| display.bounds().contains(&center));
     let display = if cfg!(windows) && !maximized { under? } else { window.display(cx)? };
     let place = Place {
@@ -105,11 +105,11 @@ fn current(window: &Window, cx: &App) -> Option<Place> {
         height: bounds.size.height.into(),
         maximized,
     };
-    // Minimierte Fenster liegen weit außerhalb.
+    // Minimized windows sit far off-screen.
     (maximized || display.bounds().contains(&center)).then_some(place)
 }
 
-/// Speichert jede neue Stelle, kurz nachdem das Fenster zur Ruhe kommt, und beim Beenden.
+/// Save placement after movement settles and on exit.
 pub fn remember<T: 'static>(file: Option<PathBuf>, window: &mut Window, cx: &mut Context<T>) {
     let unsaved = Rc::new(RefCell::new(None::<Place>));
     let (path, pending) = (file.clone(), unsaved.clone());

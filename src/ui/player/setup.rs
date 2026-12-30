@@ -1,4 +1,4 @@
-//! Einrichtung von Soloist, Spotifys eigenem Wiedergabedienst für diesen PC.
+//! Set up Spotify Soloist for local playback.
 
 use gpui::{
     AnyElement, App, Context, CursorStyle, Div, Focusable, FontWeight, MouseButton, Role, SharedString, Stateful, div,
@@ -21,12 +21,12 @@ impl Root {
             return;
         }
         self.player.key.update(cx, |input, cx| input.set_text("", cx));
-        self.player.soloist = Soloist::Working("Wird eingerichtet …".into());
+        self.player.soloist = Soloist::Working("Setting up…".into());
         self.send(Command::SetupSoloist { key });
         cx.notify();
     }
 
-    /// Abschnitt „Dieser PC“, eingebettet in die Einstellungen.
+    /// Local playback section embedded in Settings.
     pub(in crate::ui) fn render_soloist_setup(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = match &self.player.soloist {
             Soloist::Off => self.soloist_steps(None, cx),
@@ -43,8 +43,8 @@ impl Root {
             .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(platform::THIS_COMPUTER))
             .when(self.player.soloist != Soloist::Ready, |s| {
                 s.child(text(format!(
-                    "Damit Musik auf diesem {} läuft, nutzt Groovify Soloist, den Wiedergabedienst von Spotify. \
-                     Dafür brauchst du einmal einen persönlichen Schlüssel.",
+                    "Groovify uses Spotify’s Soloist service to play music on this {}. \
+                     Enter your personal key once to get started.",
                     platform::COMPUTER,
                 )))
             })
@@ -58,7 +58,7 @@ impl Root {
             .children(error.map(|error| div().text_size(px(13.)).text_color(rgb(0xf0a39a)).child(error)))
             .child(step(
                 "1",
-                button("soloist-key", "Schlüssel bei Spotify erstellen", false)
+                button("soloist-key", "Create a key on Spotify", false)
                     .on_click(|_, _, cx: &mut App| cx.open_url(KEYS)),
             ))
             .child(step(
@@ -91,22 +91,22 @@ impl Root {
                             .child(self.player.key.clone()),
                     )
                     .child(
-                        button("soloist-setup", "Einrichten", true)
+                        button("soloist-setup", "Set up", true)
                             .when(!ready, |s| s.opacity(0.4).cursor_default())
                             .on_click(cx.listener(|this, _, _, cx| this.setup_soloist(cx))),
                     ),
             ))
             .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::FAINT).child(
-                "Beim Einrichten wird Soloist von Spotify heruntergeladen (ein paar Dutzend MB). \
-                 Es gelten die Nutzungsbedingungen von Spotify.",
+                "Setup downloads Soloist from Spotify (a few dozen MB). \
+                 Spotify’s terms apply.",
             ))
             .into_any_element()
     }
 
     fn soloist_pairing(&self, name: &SharedString) -> AnyElement {
         card()
-            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Fast fertig. Das ist nur einmal nötig:"))
-            .child(step("1", text(format!("Öffne die Spotify-App auf diesem {}.", platform::COMPUTER))))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Almost done. You only need to do this once."))
+            .child(step("1", text(format!("Open Spotify on this {}.", platform::COMPUTER))))
             .child(step(
                 "2",
                 div()
@@ -114,30 +114,30 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(text("Tippe dort auf das Symbol für Geräte."))
+                    .child(text("Click the devices icon."))
                     .child(glyph("devices", 18., self.accent)),
             ))
             .child(step(
                 "3",
-                div().min_w_0().flex().flex_wrap().items_center().gap_x_1().child(text("Wähle")).child(
+                div().min_w_0().flex().flex_wrap().items_center().gap_x_1().child(text("Select")).child(
                     text(name.clone()).text_color(self.accent).font_weight(FontWeight::SEMIBOLD),
-                ).child(text("aus.")),
+                ),
             ))
             .into_any_element()
     }
 
     fn soloist_ready(&self, cx: &mut Context<Self>) -> AnyElement {
         let sure = self.player.confirm_remove;
-        status(glyph("check", 18., self.accent), text("Bereit"))
+        status(glyph("check", 18., self.accent), text("Ready"))
             .child(div().flex_1())
             .when(sure, |s| {
-                s.child(button("soloist-keep", "Abbrechen", false).on_click(cx.listener(|this, _, _, cx| {
+                s.child(button("soloist-keep", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
                     this.player.confirm_remove = false;
                     cx.notify();
                 })))
             })
             .child(
-                button("soloist-remove", if sure { "Wirklich entfernen" } else { "Entfernen" }, false)
+                button("soloist-remove", if sure { "Confirm removal" } else { "Remove" }, false)
                     .when(sure, |s| s.text_color(rgb(0xf0a39a)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.player.confirm_remove {

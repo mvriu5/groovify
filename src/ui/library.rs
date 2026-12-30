@@ -1,11 +1,11 @@
-//! Zustand rund um die Bibliothek: Startseite, Änderungen an Playlists und Einschlaftimer.
+//! Library state for Home, playlist edits and the sleep timer.
 
 use super::*;
 
 pub struct State {
     pub home: Home,
     pub home_loaded: bool,
-    /// Aus `home.recent` abgeleitet, damit nicht jedes Bild neu gezählt wird.
+    /// Derive from `home.recent` once to avoid recounting each frame.
     pub recent_albums: Vec<Album>,
     pub all_recent: bool,
     pub home_scroll: ScrollHandle,
@@ -29,13 +29,13 @@ pub enum Sleep {
     TrackEnd,
 }
 
-/// So kurz vor Schluss hält der Timer „Titelende“ an, sonst beginnt schon der nächste Titel.
+/// Pause slightly early in end-of-track mode to prevent the next track from starting.
 const TRACK_END: Duration = Duration::from_millis(400);
 
 impl State {
     pub fn new(window: &mut Window, cx: &mut Context<Root>) -> Self {
-        let name = cx.new(|cx| TextInput::new("Name der Playlist", cx));
-        let filter = cx.new(|cx| TextInput::new("Playlist suchen", cx));
+        let name = cx.new(|cx| TextInput::new("Playlist name", cx));
+        let filter = cx.new(|cx| TextInput::new("Find a playlist", cx));
         cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
             InputEvent::Changed => cx.notify(),
             InputEvent::Submitted => this.submit_dialog(window, cx),
@@ -93,13 +93,13 @@ impl Root {
                 if let Some(menu) = &mut self.library.menu {
                     menu.set_liked(uri, *liked);
                 }
-                // Das Entfernen hat nicht geklappt, der Titel muss zurück in die Liste.
+                // Restore the track after a failed removal.
                 if *liked && self.view == View::Liked && !self.loading && self.tracks.iter().all(|t| t.uri != *uri) {
                     self.load(View::Liked, cx);
                 }
             }
             Event::NowPlaying(Some(next)) if self.library.sleep == Some(Sleep::TrackEnd) => {
-                // Der Titel war schneller vorbei als erwartet. Wer selbst weiterschaltet, behält den Timer.
+                // The track ended early. Manual skips preserve the timer.
                 let over = self.now.as_ref().is_some_and(|now| {
                     now.uri != next.uri && now.duration_ms.saturating_sub(self.position_ms()) < 2500
                 });
@@ -135,7 +135,7 @@ impl Root {
         cx.notify();
     }
 
-    // ---- Titel und Playlists ändern ------------------------------------
+    // Track and playlist edits
 
     pub(super) fn set_liked(&mut self, track: Track, liked: bool, cx: &mut Context<Self>) {
         self.send(Command::Like { uri: track.uri.to_string(), liked });
@@ -173,7 +173,7 @@ impl Root {
         removed
     }
 
-    // ---- Einstellungen und Einschlaftimer ------------------------------
+    // Settings and sleep timer
 
     pub(super) fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         change(&mut self.settings);
@@ -215,7 +215,7 @@ impl Root {
                         this.fall_asleep(cx);
                         return None;
                     }
-                    // Nur neu zeichnen, wenn sich die Anzeige wirklich ändert.
+                    // Redraw only when the display changes.
                     let label = this.sleep_short();
                     if label != shown {
                         shown = label;
@@ -236,21 +236,21 @@ impl Root {
         self.library.sleep = None;
         self.library.sleep_run += 1;
         self.send(Command::Pause);
-        self.show_notice("Einschlaftimer abgelaufen, die Musik ist pausiert.".into(), cx);
+        self.show_notice("Sleep timer ended. Playback paused.".into(), cx);
     }
 
-    /// Kurzform für die Seitenleiste.
+    /// Short label for the sidebar.
     pub(super) fn sleep_short(&self) -> Option<SharedString> {
         Some(match self.library.sleep? {
             Sleep::At { end, .. } => time_left(end.saturating_duration_since(Instant::now())).into(),
-            Sleep::TrackEnd => "Titelende".into(),
+            Sleep::TrackEnd => "End of track".into(),
         })
     }
 }
 
 fn time_left(left: Duration) -> String {
     let seconds = left.as_secs_f32().ceil() as u64;
-    if seconds > 60 { format!("{} Min.", seconds.div_ceil(60)) } else { format!("{seconds} Sek.") }
+    if seconds > 60 { format!("{} min", seconds.div_ceil(60)) } else { format!("{seconds} sec") }
 }
 
 #[cfg(test)]
@@ -259,10 +259,10 @@ mod tests {
 
     #[test]
     fn remaining_time_rounds_up() {
-        assert_eq!(time_left(Duration::from_secs(1800)), "30 Min.");
-        assert_eq!(time_left(Duration::from_millis(1_799_500)), "30 Min.");
-        assert_eq!(time_left(Duration::from_secs(61)), "2 Min.");
-        assert_eq!(time_left(Duration::from_secs(60)), "60 Sek.");
-        assert_eq!(time_left(Duration::from_millis(200)), "1 Sek.");
+        assert_eq!(time_left(Duration::from_secs(1800)), "30 min");
+        assert_eq!(time_left(Duration::from_millis(1_799_500)), "30 min");
+        assert_eq!(time_left(Duration::from_secs(61)), "2 min");
+        assert_eq!(time_left(Duration::from_secs(60)), "60 sec");
+        assert_eq!(time_left(Duration::from_millis(200)), "1 sec");
     }
 }

@@ -1,4 +1,4 @@
-//! Einzeiliges Textfeld. GPUI bringt keines mit, Grundlage ist das offizielle Beispiel.
+//! Single-line text input based on the official GPUI example. GPUI has no built-in field.
 
 use std::ops::Range;
 
@@ -18,7 +18,7 @@ actions!(
     [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]
 );
 
-/// Taste zusammen mit Strg oder, auf dem Mac, mit ⌘.
+/// Key pressed with Ctrl or ⌘ on macOS.
 macro_rules! main {
     ($key:literal) => {
         if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
@@ -61,7 +61,7 @@ pub struct TextInput {
     layout: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
-    /// Zeigt nur Punkte und gibt den Inhalt nicht an die Zwischenablage.
+    /// Mask text with dots and prevent clipboard copies.
     masked: bool,
 }
 
@@ -179,7 +179,7 @@ impl TextInput {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Sonst holt sich die Fläche dahinter den Fokus zurück.
+        // Otherwise the underlying surface takes focus back.
         cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
         self.selecting = true;
@@ -233,7 +233,7 @@ impl TextInput {
         }
     }
 
-    /// Stelle im angezeigten Text, bei verdeckten Feldern also in den Punkten.
+    /// Position in the displayed text, counting dots for masked fields.
     fn to_shown(&self, offset: usize) -> usize {
         if self.masked { masked_offset(&self.content, offset) } else { offset }
     }
@@ -262,7 +262,7 @@ impl TextInput {
         utf16_offset(&self.content, range.start)..utf16_offset(&self.content, range.end)
     }
 
-    /// Ersetzt Text und gibt den Anfang der Einfügung zurück.
+    /// Replace text and return the insertion start.
     fn splice(&mut self, range: Option<Range<usize>>, text: &str) -> usize {
         let range = range
             .map(|range| self.from_utf16(&range))

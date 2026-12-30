@@ -1,4 +1,4 @@
-//! Datentypen, die Oberfläche und Backend gemeinsam nutzen.
+//! Types shared by the UI and backend.
 
 use gpui::SharedString;
 use serde::{Deserialize, Serialize};
@@ -19,9 +19,9 @@ pub struct Playlist {
     pub id: SharedString,
     pub name: SharedString,
     pub owner: SharedString,
-    /// Nur eigene Playlists lassen sich ändern.
+    /// Only owned playlists are editable.
     pub own: bool,
-    /// Ändert sich mit jeder Änderung am Inhalt, dient als Schlüssel für den Cache.
+    /// Cache key that changes with each content update.
     pub snapshot: SharedString,
     pub total: u32,
     pub cover: SharedString,
@@ -37,7 +37,7 @@ pub struct Album {
     pub cover_large: SharedString,
 }
 
-/// Was der Hauptbereich gerade zeigt.
+/// Current main view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Home,
@@ -49,7 +49,7 @@ pub enum View {
 }
 
 impl View {
-    /// Einheitlicher Name der Liste für den Vergleich mit dem, was gerade läuft.
+    /// Canonical list identifier for comparison with the playback context.
     pub fn context(&self) -> Option<String> {
         match self {
             View::Liked => Some(COLLECTION.into()),
@@ -60,7 +60,7 @@ impl View {
     }
 }
 
-/// Spotify nennt die Lieblingssongs mal mit, mal ohne Benutzer.
+/// Spotify sometimes includes the user ID in Liked Songs URIs.
 pub const COLLECTION: &str = "spotify:collection";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -86,23 +86,23 @@ pub struct Device {
     pub name: SharedString,
     pub kind: DeviceKind,
     pub active: bool,
-    /// Der von Groovify gestartete Soloist auf diesem PC.
+    /// Local Soloist instance launched by Groovify.
     pub local: bool,
-    /// Nimmt keine Befehle an.
+    /// Does not accept commands.
     pub restricted: bool,
-    /// `None`: Lautstärke lässt sich dort nicht fernsteuern.
+    /// `None` means remote volume control is unavailable.
     pub volume: Option<f32>,
 }
 
-/// Zustand der Wiedergabe auf diesem PC (Spotify Soloist).
+/// Local playback state (Spotify Soloist).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Soloist {
-    /// Noch kein Schlüssel hinterlegt.
+    /// No key stored yet.
     #[default]
     Off,
-    /// Lädt herunter oder startet. Der Text beschreibt den Schritt.
+    /// Downloading or starting. The message describes the current step.
     Working(SharedString),
-    /// Läuft, muss aber einmal in der Spotify-App als Gerät `name` gewählt werden.
+    /// Running, but the user must select device `name` once in Spotify.
     NeedsPairing { name: SharedString },
     Ready,
     Failed(SharedString),
@@ -128,10 +128,10 @@ pub enum StartView {
 #[serde(default)]
 pub struct Settings {
     pub start: StartView,
-    /// `None`: Akzentfarbe folgt dem Cover.
+    /// `None` follows the cover accent.
     pub accent: Option<u32>,
     pub compact: bool,
-    /// Bewegte Farben in der Vollbildansicht.
+    /// Animated colors in full screen.
     pub motion: bool,
     pub normalization: Normalization,
 }
@@ -148,7 +148,7 @@ pub struct Home {
     pub top: Vec<Track>,
 }
 
-/// Bewusst ohne `Debug`: enthält beim Einrichten den Soloist-Schlüssel.
+/// Omit `Debug` because setup includes the Soloist key.
 pub enum Command {
     Login { client_id: String },
     CancelLogin,
@@ -156,24 +156,24 @@ pub enum Command {
     SaveSettings(Settings),
     ClearCache,
 
-    /// `ticket` kennzeichnet die Anfrage, damit veraltete Antworten verworfen werden.
+    /// Use `ticket` to discard stale responses.
     Open { ticket: u64, view: View },
-    /// Maus ruht auf einem Eintrag: Inhalt schon in den Cache holen. Antwortet nicht.
+    /// Prefetch on hover without sending a response.
     Prefetch(View),
-    /// Legt eine Playlist an und füllt sie gleich mit `uris`.
+    /// Create a playlist populated with `uris`.
     CreatePlaylist { name: String, uris: Vec<String> },
     RenamePlaylist { id: String, name: String },
-    /// Entfernt die Playlist aus der Bibliothek.
+    /// Remove the playlist from the library.
     DeletePlaylist { id: String },
     AddToPlaylist { id: String, uris: Vec<String> },
     RemoveFromPlaylist { id: String, uri: String },
     Like { uri: String, liked: bool },
     CheckLiked(String),
 
-    // Ab hier Wiedergabe, siehe `is_playback`.
+    // Playback commands follow. See `is_playback`.
     Play {
         view: View,
-        /// Alle geladenen Titel der Ansicht in Reihenfolge.
+        /// All loaded tracks in view order.
         uris: Vec<String>,
         track: Option<String>,
         shuffle: bool,
@@ -188,12 +188,12 @@ pub enum Command {
     Shuffle(bool),
     Repeat(Repeat),
     AddToQueue(String),
-    /// Geräteliste neu abfragen, Antwort ist `Event::Devices`.
+    /// Refresh devices and reply with `Event::Devices`.
     RefreshDevices,
     Transfer { device: String },
-    /// Schlüssel hinterlegen, Soloist laden und starten.
+    /// Store the key, download Soloist and start it.
     SetupSoloist { key: String },
-    /// Soloist beenden und Schlüssel löschen.
+    /// Stop Soloist and delete the key.
     RemoveSoloist,
 }
 
@@ -216,18 +216,18 @@ pub enum Event {
     Playlists(Vec<Playlist>),
     Albums(Vec<Album>),
     Home(Home),
-    /// Ersetzt alles ab Position `start`. So kann erst der Cache und dann der frische Stand kommen.
+    /// Replace everything from `start` onward so fresh data can follow cached results.
     Tracks { ticket: u64, start: usize, tracks: Vec<Track>, total: Option<usize>, done: bool },
     Found { ticket: u64, albums: Vec<Album>, playlists: Vec<Playlist> },
     LoadFailed { ticket: u64, message: String },
-    /// Frisch angelegt, die Oberfläche öffnet sie.
+    /// Open the newly created playlist.
     PlaylistCreated(Playlist),
-    /// Inhalt oder Name geändert, eine offene Ansicht davon neu laden.
+    /// Reload the open view after a content or name change.
     PlaylistChanged { id: String },
 
-    /// `None`: Es läuft nirgends etwas.
+    /// `None` means no device is playing.
     NowPlaying(Option<Track>),
-    /// Woraus gespielt wird, vergleichbar mit [`View::context`]. `None`: aus keiner Liste.
+    /// Playback source comparable to [`View::context`]. `None` means no list.
     Context(Option<String>),
     Playing { position_ms: u32 },
     Paused { position_ms: u32 },
@@ -236,16 +236,16 @@ pub enum Event {
     Repeat(Repeat),
     Devices(Vec<Device>),
     Soloist(Soloist),
-    /// Wiedergabe gewünscht, aber kein Gerät da: Oberfläche öffnet die Geräteauswahl.
+    /// Open the device picker when playback has no target.
     NeedsDevice,
 
     Liked { uri: String, liked: bool },
-    /// `palette`: bis zu vier kräftige Farben des Covers für die Vollbildansicht.
+    /// `palette` holds up to four vivid cover colors for full screen.
     Accent { cover: SharedString, rgb: u32, palette: Vec<u32> },
     Notice(String),
 }
 
-/// Spotify kodiert die Bildgröße in der Adresse von Album-Covern.
+/// Spotify encodes album art dimensions in the URL.
 pub fn cover_at(url: &str, size: u32) -> SharedString {
     let code = match size {
         0..=64 => "ab67616d00004851",

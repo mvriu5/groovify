@@ -1,4 +1,4 @@
-//! Eigenes Fenster, die Wiedergabe bleibt im Hauptfenster.
+//! Separate window with playback managed by the main window.
 use super::*;
 use crate::ui::round_button;
 use gpui::{Bounds, WeakEntity, WindowBounds, WindowKind, WindowOptions, size};
@@ -35,7 +35,7 @@ impl Root {
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
-            window.set_window_title("Groovify Mini-Player");
+            window.set_window_title("Groovify mini player");
             let handle = window.window_handle();
             let view = cx.new(|cx| {
                 cx.observe(&root, |_, _, cx| cx.notify()).detach();
@@ -61,7 +61,7 @@ impl Root {
         cx.spawn(async move |this, cx| {
             if opening.await.is_err() {
                 let _ = this.update(cx, |this, cx| {
-                    this.show_notice("Mini-Player konnte nicht geöffnet werden.".into(), cx)
+                    this.show_notice("Couldn’t open the mini player.".into(), cx)
                 });
             }
         })
@@ -75,7 +75,7 @@ impl Render for Mini {
         let app = root.read(cx);
         let tint = app.tint(window);
         let (title, artist, duration) = app.now.as_ref().map_or_else(
-            || ("Groovify".into(), "Nichts ausgewählt".into(), 0),
+            || ("Groovify".into(), "Nothing selected".into(), 0),
             |t| (t.name.clone(), t.artists.clone(), t.duration_ms),
         );
         let position = app.position_ms();
@@ -127,14 +127,14 @@ impl Render for Mini {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(control("prev", "Zurück", "prev", || Command::Previous))
+                            .child(control("prev", "Previous", "prev", || Command::Previous))
                             .child(
                                 app.play_button("play", 32., app.playing, tint)
                                     .on_click(move |_, _, cx| {
                                         let _ = play.update(cx, |app, cx| app.play_pause(cx));
                                     }),
                             )
-                            .child(control("next", "Weiter", "next", || Command::Next))
+                            .child(control("next", "Next", "next", || Command::Next))
                             .child(
                                 div()
                                     .ml_2()
@@ -145,7 +145,7 @@ impl Render for Mini {
                     ),
             )
             .child(
-                round_button("close", "Mini-Player schließen", "close", 15., theme::MUTED)
+                round_button("close", "Close mini player", "close", 15., theme::MUTED)
                     .self_start()
                     .mt_2()
                     .on_click(|_, window, _| window.remove_window()),

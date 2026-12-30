@@ -1,4 +1,4 @@
-//! Alles, was sich zwischen Windows und macOS unterscheidet.
+//! Platform differences between Windows and macOS.
 
 use std::path::Path;
 
@@ -7,12 +7,12 @@ use gpui::{Div, Modifiers};
 
 pub use os::*;
 
-/// Strg unter Windows, ⌘ auf dem Mac.
+/// Ctrl on Windows, ⌘ on macOS.
 pub fn main_key(modifiers: &Modifiers) -> bool {
     if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control }
 }
 
-/// Ersetzt ein Programm. Eine gerade beendete Version ist unter Windows noch kurz gesperrt.
+/// Replace an executable. Windows may briefly lock it after exit.
 fn install(program: &[u8], exe: &Path) -> Result<()> {
     if let Some(folder) = exe.parent() {
         std::fs::create_dir_all(folder)?;
@@ -55,48 +55,49 @@ mod os {
 
     pub const UI_FONT: &str = "Segoe UI Variable Text";
     pub const DISPLAY_FONT: &str = "Segoe UI Variable Display";
-    pub const MAIN_KEY: &str = "Strg";
+    pub const MAIN_KEY: &str = "Ctrl";
     pub const FULLSCREEN_KEY: &str = "F11";
     pub const COMPUTER: &str = "PC";
-    pub const THIS_COMPUTER: &str = "Dieser PC";
+    pub const THIS_COMPUTER: &str = "This PC";
     pub const SOLOIST_EXE: &str = "soloist.exe";
     pub const SOLOIST_DOWNLOAD: &str =
         "https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64.zip";
 
     pub fn open_browser(url: &str) -> std::io::Result<()> {
-        // rundll32 statt `cmd /c start`, weil cmd die & in der Adresse auswerten würde.
+        // Use rundll32 because `cmd /c start` would interpret ampersands in URLs.
         std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn().map(drop)
     }
 
-    /// Stunde der Ortszeit. Die Standardbibliothek kennt nur UTC.
+    /// Local hour. The standard library only provides UTC.
     pub fn local_hour() -> u16 {
         #[link(name = "kernel32")]
         unsafe extern "system" {
-            /// Füllt eine SYSTEMTIME: Jahr, Monat, Wochentag, Tag, Stunde, Minute, Sekunde, Millisekunde.
+            /// Fill SYSTEMTIME with year, month, weekday, day, hour, minute, second and milliseconds.
             fn GetLocalTime(time: *mut [u16; 8]);
         }
         let mut time = [0u16; 8];
-        // SAFETY: SYSTEMTIME besteht aus genau acht u16, der Zeiger gilt für die Dauer des Aufrufs.
+        // SAFETY: SYSTEMTIME contains exactly eight u16 values and the pointer stays valid throughout the
+        // call.
         unsafe { GetLocalTime(&mut time) };
         time[4]
     }
 
-    /// Das System zählt mit, jedes Ausblenden braucht genau ein Einblenden.
+    /// The system counts calls. Match each hide with exactly one show.
     pub fn show_cursor(show: bool) {
         #[link(name = "user32")]
         unsafe extern "system" {
             fn ShowCursor(show: i32) -> i32;
         }
-        // SAFETY: Die Funktion hat keine Voraussetzungen.
+        // SAFETY: This function has no preconditions.
         unsafe { ShowCursor(show.into()) };
     }
 
-    /// Macht aus dem Element einen Griff zum Verschieben des Fensters.
+    /// Make the element a window drag handle.
     pub fn drag_area(area: Div) -> Div {
         area.window_control_area(WindowControlArea::Drag)
     }
 
-    /// Ohne Konsolenfenster starten.
+    /// Launch without a console window.
     pub fn prepare(command: &mut Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
@@ -104,11 +105,10 @@ mod os {
 
     pub type Job = OwnedHandle;
 
-    /// Bindet das Programm samt Hilfsprozess an Groovify: Schließt sich der Job, enden beide,
-    /// auch wenn Groovify abstürzt.
+    /// Tie the program and helper to Groovify. Closing the job terminates both even if Groovify crashes.
     pub fn contain(child: &Child) -> Result<OwnedHandle> {
-        let process = child.raw_handle().context("Soloist wurde sofort beendet.")?;
-        // SAFETY: Beide Handles sind gültig, `job` gehört ab hier dem `OwnedHandle`.
+        let process = child.raw_handle().context("Soloist exited immediately.")?;
+        // SAFETY: Both handles are valid and `OwnedHandle` now owns `job`.
         unsafe {
             let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0);
             let handle = HANDLE(job.as_raw_handle());
@@ -125,15 +125,14 @@ mod os {
         }
     }
 
-    /// Macht Soloist im Netzwerk sichtbar, damit Spotify ihn zum Koppeln findet. Soloist verlässt sich
-    /// dafür auf Windows, und das bleibt auf manchen Rechnern stumm. Endet beim Verwerfen.
+    /// Advertise Soloist for pairing until dropped. Windows discovery is silent on some machines.
     pub struct Announcement {
         daemon: ServiceDaemon,
         name: String,
     }
 
     impl Announcement {
-        /// `None`, solange Soloist noch auf keinem Port wartet.
+        /// `None` until Soloist starts listening.
         pub fn start(job: &OwnedHandle, id: &str) -> Option<Self> {
             let port = connect_port(job)?;
             let id: String = id.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
@@ -156,23 +155,23 @@ mod os {
         }
     }
 
-    /// Der Port, auf dem Soloist die Kopplung annimmt. Er ist als einziger von außen erreichbar.
+    /// The pairing port is Soloist’s only externally reachable port.
     pub fn connect_port(job: &OwnedHandle) -> Option<u16> {
         let processes = processes(job);
         let mut size = 0;
         let class = TCP_TABLE_OWNER_PID_LISTENER;
-        // SAFETY: Ohne Puffer meldet der Aufruf nur die Größe.
+        // SAFETY: Without a buffer the call only reports the required size.
         unsafe { GetExtendedTcpTable(None, &mut size, false, AF_INET.0.into(), class, 0) };
-        // Etwas Luft, falls inzwischen Verbindungen dazukommen. u32, damit die Ausrichtung stimmt.
+        // Allow room for new connections and use u32 for alignment.
         let mut table = vec![0u32; size as usize / 4 + 256];
         size = (table.len() * 4) as u32;
-        // SAFETY: Der Puffer ist `size` Bytes groß.
+        // SAFETY: The buffer holds `size` bytes.
         let error =
             unsafe { GetExtendedTcpTable(Some(table.as_mut_ptr().cast()), &mut size, false, AF_INET.0.into(), class, 0) };
         if error != 0 {
             return None;
         }
-        // Erst die Anzahl, dann je Zeile: Zustand, Adresse, Port, Gegenadresse, Gegenport, Prozess.
+        // Count followed by rows of state, local address and port, remote address and port, and process ID.
         let rows = table[1..].chunks_exact(6).take(table[0] as usize);
         rows.filter(|row| row[1] == 0 && processes.contains(&row[5])).map(|row| u16::from_be(row[2] as u16)).next()
     }
@@ -185,7 +184,7 @@ mod os {
             ids: [usize; 32],
         }
         let mut list = List { assigned: 0, listed: 0, ids: [0; 32] };
-        // SAFETY: `List` entspricht JOBOBJECT_BASIC_PROCESS_ID_LIST mit Platz für 32 Einträge.
+        // SAFETY: `List` matches JOBOBJECT_BASIC_PROCESS_ID_LIST with room for 32 entries.
         let result = unsafe {
             QueryInformationJobObject(
                 Some(HANDLE(job.as_raw_handle())),
@@ -228,10 +227,10 @@ mod os {
     pub const UI_FONT: &str = ".SystemUIFont";
     pub const DISPLAY_FONT: &str = ".SystemUIFont";
     pub const MAIN_KEY: &str = "⌘";
-    /// F11 zeigt auf dem Mac den Schreibtisch.
+    /// F11 shows the desktop on macOS.
     pub const FULLSCREEN_KEY: &str = "F";
     pub const COMPUTER: &str = "Mac";
-    pub const THIS_COMPUTER: &str = "Dieser Mac";
+    pub const THIS_COMPUTER: &str = "This Mac";
     pub const SOLOIST_EXE: &str = "soloist";
     pub const SOLOIST_DOWNLOAD: &str =
         "https://soloist-builds.spotifycdn.com/soloist_release_osx_arm64.tar.gz";
@@ -240,9 +239,9 @@ mod os {
         std::process::Command::new("/usr/bin/open").arg(url).spawn().map(drop)
     }
 
-    /// Stunde der Ortszeit. Die Standardbibliothek kennt nur UTC.
+    /// Local hour. The standard library only provides UTC.
     pub fn local_hour() -> u16 {
-        // SAFETY: `tm` darf aus Nullen bestehen, beide Zeiger gelten für die Dauer des Aufrufs.
+        // SAFETY: A zeroed `tm` is valid and both pointers live throughout the call.
         unsafe {
             let now = libc::time(std::ptr::null_mut());
             let mut time: libc::tm = std::mem::zeroed();
@@ -251,7 +250,7 @@ mod os {
         }
     }
 
-    /// Das System zählt mit, jedes Ausblenden braucht genau ein Einblenden.
+    /// The system counts calls. Match each hide with exactly one show.
     pub fn show_cursor(show: bool) {
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
@@ -259,26 +258,26 @@ mod os {
             fn CGDisplayHideCursor(display: u32) -> i32;
             fn CGDisplayShowCursor(display: u32) -> i32;
         }
-        // SAFETY: Die Funktionen haben keine Voraussetzungen.
+        // SAFETY: These functions have no preconditions.
         unsafe {
             let display = CGMainDisplayID();
             if show { CGDisplayShowCursor(display) } else { CGDisplayHideCursor(display) };
         }
     }
 
-    /// Macht aus dem Element einen Griff zum Verschieben des Fensters.
+    /// Make the element a window drag handle.
     pub fn drag_area(area: Div) -> Div {
         area.on_mouse_down(MouseButton::Left, |event, window, _| {
             if event.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
         })
     }
 
-    /// Eigene Prozessgruppe, damit sich Hilfsprozesse mit beenden lassen.
+    /// Create a separate process group so helpers can be terminated together.
     pub fn prepare(command: &mut Command) {
         command.process_group(0);
     }
 
-    /// Auf dem Mac meldet sich Soloist selbst im Netzwerk an.
+    /// Soloist advertises itself on macOS.
     pub struct Announcement;
 
     impl Announcement {
@@ -289,17 +288,17 @@ mod os {
 
     pub type Job = Group;
 
-    /// Beendet beim Verwerfen die ganze Gruppe.
+    /// Terminate the entire group on drop.
     pub struct Group {
         input: Option<ChildStdin>,
         watcher: std::process::Child,
     }
 
-    /// Bindet das Programm samt Hilfsprozess an Groovify. Der Wächter wartet auf das Ende seiner
-    /// Eingabe. Die schließt sich auch, wenn Groovify abstürzt.
+    /// Tie the program and helper to Groovify. The watchdog waits for EOF, which also occurs if Groovify
+    /// crashes.
     pub fn contain(child: &Child) -> Result<Group> {
         use std::os::unix::process::CommandExt;
-        let group = child.id().context("Soloist wurde sofort beendet.")?;
+        let group = child.id().context("Soloist exited immediately.")?;
         let mut watcher = std::process::Command::new("/bin/sh")
             .args(["-c", "cat >/dev/null; kill -9 -- \"-$0\"", &group.to_string()])
             .process_group(0)
@@ -318,15 +317,15 @@ mod os {
     }
 
     pub fn unpack(archive: &[u8], exe: &Path) -> Result<()> {
-        let folder = exe.parent().context("Kein Ordner")?;
+        let folder = exe.parent().context("No directory")?;
         std::fs::create_dir_all(folder)?;
         let file = folder.join("soloist.tar.gz");
         std::fs::write(&file, archive)?;
-        // `-O` schreibt nichts auf die Platte, das Archiv bestimmt also keine Pfade.
+        // `-O` avoids disk writes so archive entries cannot choose output paths.
         let output = std::process::Command::new("/usr/bin/tar").arg("-xzOf").arg(&file).arg(SOLOIST_EXE).output();
         let _ = std::fs::remove_file(&file);
         let output = output?;
-        ensure!(output.status.success() && !output.stdout.is_empty(), "Archiv beschädigt");
+        ensure!(output.status.success() && !output.stdout.is_empty(), "Corrupt archive");
         super::install(&output.stdout, exe)
     }
 
@@ -335,10 +334,10 @@ mod os {
     }
 }
 
-/// Höhe der Leiste über der Seitenleiste. Auf dem Mac liegen dort die Fensterknöpfe.
+/// Height above the sidebar, including the window controls on macOS.
 pub const TOP_BAR: f32 = if cfg!(target_os = "macos") { 36. } else { 16. };
 
-/// Griff über der Seitenleiste.
+/// Drag handle above the sidebar.
 pub fn top_bar(area: Div) -> Div {
     use gpui::Styled;
     drag_area(area.h(gpui::px(TOP_BAR)).w_full().flex_none())

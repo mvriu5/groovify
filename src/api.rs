@@ -1,4 +1,4 @@
-//! Schmaler Zugriff auf die Spotify-Web-API.
+//! Spotify Web API client.
 
 use std::{
     sync::{
@@ -18,11 +18,11 @@ use crate::{
     model::{Album, Playlist, Track},
 };
 
-/// Ablehnung durch Spotify.
+/// Spotify rejected a request.
 #[derive(Debug)]
 pub struct ApiError {
     pub status: u16,
-    /// Maschinenlesbar, zum Beispiel `NO_ACTIVE_DEVICE`. Oft leer.
+    /// Machine-readable reason such as `NO_ACTIVE_DEVICE`. Often empty.
     pub reason: String,
     pub message: String,
 }
@@ -30,23 +30,23 @@ pub struct ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.status {
-            403 => f.write_str("Spotify erlaubt diesen Zugriff nicht (403)."),
-            status => write!(f, "Spotify antwortet mit Fehler {status}."),
+            403 => f.write_str("Spotify denied access (403)."),
+            status => write!(f, "Spotify returned error {status}."),
         }
     }
 }
 
 impl std::error::Error for ApiError {}
 
-/// Einträge pro Seite bei Listen.
+/// Items per page.
 pub const PAGE: usize = 50;
-/// Mehr Treffer pro Anfrage lehnt Spotify bei der Suche ab.
+/// Spotify rejects larger search requests.
 pub const SEARCH_PAGE: usize = 10;
 
-/// Nur was `parse_track` braucht, das macht die Antworten um ein Vielfaches kleiner.
+/// Limit responses to fields used by `parse_track` to reduce payload size.
 const ITEM_FIELDS: &str = "total,next,items(item(type,uri,name,is_local,duration_ms,artists(name),album(id,name,images)))";
 
-/// Eine Seite einer Liste. `total` zählt auch Einträge, die sich nicht abspielen lassen.
+/// One page of results. `total` includes unplayable items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -58,7 +58,7 @@ pub struct Found {
     pub tracks: Vec<Track>,
     pub albums: Vec<Album>,
     pub playlists: Vec<Playlist>,
-    /// Hinter dieser Seite gibt es weitere Titel.
+    /// More tracks follow this page.
     pub more: bool,
 }
 
@@ -72,7 +72,7 @@ pub struct Api {
     http: reqwest::Client,
     base: String,
     access: Access,
-    /// Spotify hat die verkürzte Antwort nicht verstanden, ab jetzt ganze Einträge laden.
+    /// Spotify rejected the field filter. Fetch full items from now on.
     whole_items: AtomicBool,
 }
 
@@ -91,8 +91,7 @@ impl Api {
         Self { http: reqwest::Client::new(), base, access: Access::Fixed, whole_items: AtomicBool::new(false) }
     }
 
-    /// Eigene Aufgabe, damit ein abgebrochener Aufruf nie ein frisch erneuertes Token verliert.
-    /// `rejected` ist ein Token, das Spotify gerade abgelehnt hat.
+    /// Refresh in a separate task so cancellation cannot lose a new token. Spotify just rejected `rejected`.
     async fn token(&self, rejected: Option<String>) -> Result<String> {
         match &self.access {
             Access::Token(token) => {
@@ -113,8 +112,7 @@ impl Api {
         }
     }
 
-    /// Ein Aufruf mit Wiederholung bei abgelaufenem Token und kurzer Bremse.
-    /// Fehler von Spotify kommen als [`ApiError`], prüfbar mit `error.downcast_ref()`.
+    /// Retry on token expiry or brief rate limits. Check for [`ApiError`] with `error.downcast_ref()`.
     pub async fn call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<&Value>) -> Result<Value> {
         let mut rejected = None;
         for attempt in 0..3 {
@@ -123,7 +121,7 @@ impl Api {
                 self.http.request(method.clone(), format!("{}{path}", self.base)).query(query).bearer_auth(&token);
             let request = match body {
                 Some(body) => request.json(body),
-                // Ohne die Angabe lehnt Spotify PUT und POST mit 411 ab.
+                // Spotify returns 411 for PUT and POST without this header.
                 None => request.header(CONTENT_LENGTH, 0),
             };
             let response = request.send().await?;
@@ -136,12 +134,12 @@ impl Api {
                         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
                         .unwrap_or(1);
                     let body = response.text().await.unwrap_or_default();
-                    // Ist das Kontingent aufgebraucht, würden Wiederholungen es nur weiter belasten.
+                    // Retries would only consume more quota.
                     if body.contains("QUOTA_EXCEEDED") {
-                        bail!("Das Kontingent bei Spotify ist gerade aufgebraucht. Versuch es später noch einmal.");
+                        bail!("Spotify’s request quota is exhausted. Please try again later.");
                     }
                     if wait > 15 || attempt == 2 {
-                        bail!("Spotify bremst gerade. Versuch es in {} Min. noch einmal.", wait / 60 + 1);
+                        bail!("Spotify is limiting requests. Try again in {} min.", wait / 60 + 1);
                     }
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                 }
@@ -160,14 +158,14 @@ impl Api {
                 }
             }
         }
-        bail!("Spotify antwortet nicht.")
+        bail!("Spotify isn’t responding.")
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         self.call(Method::GET, path, query, None).await
     }
 
-    /// Benutzer-ID und Anzeigename.
+    /// User ID and display name.
     pub async fn me(&self) -> Result<(String, String)> {
         let me = self.get("/me", &[]).await?;
         Ok((text(&me["id"]).to_string(), text(&me["display_name"]).to_string()))
@@ -211,7 +209,7 @@ impl Api {
             }
         }
         let page = self.page(&path, offset, &[]).await?;
-        // Eine Seite nur aus entfernten Titeln sagt nichts über die Kurzform aus.
+        // A page of removed tracks tells us nothing about field filtering.
         if page.items.iter().any(|i| i["item"].is_object() || i["track"].is_object()) {
             self.whole_items.store(true, Ordering::Relaxed);
         }
@@ -233,7 +231,7 @@ impl Api {
         Ok(unique(list(&page).iter().filter_map(|t| parse_track(t, None))))
     }
 
-    /// Alben und Playlists kommen nur mit der ersten Seite.
+    /// Only the first page includes albums and playlists.
     pub async fn search(&self, query: &str, me: &str, offset: usize) -> Result<Found> {
         let kind = if offset == 0 { "track,album,playlist" } else { "track" };
         let (limit, offset) = (SEARCH_PAGE.to_string(), offset.to_string());
@@ -244,7 +242,7 @@ impl Api {
     pub async fn create_playlist(&self, name: &str, me: &str) -> Result<Playlist> {
         let body = json!({"name": name, "public": false, "description": ""});
         let created = self.call(Method::POST, "/me/playlists", &[], Some(&body)).await?;
-        parse_playlist(&created, me).context("Spotify hat die Playlist nicht angelegt.")
+        parse_playlist(&created, me).context("Spotify didn’t create the playlist.")
     }
 
     pub async fn rename_playlist(&self, id: &str, name: &str) -> Result<()> {
@@ -252,14 +250,14 @@ impl Api {
         Ok(())
     }
 
-    /// Hängt höchstens hundert Titel an und gibt den neuen Snapshot zurück.
+    /// Append up to 100 tracks and return the new snapshot.
     pub async fn add_items(&self, id: &str, uris: &[String]) -> Result<String> {
         let path = format!("/playlists/{id}/items");
         let answer = self.call(Method::POST, &path, &[], Some(&json!({"uris": uris}))).await?;
         Ok(text(&answer["snapshot_id"]).into())
     }
 
-    /// Entfernt alle Vorkommen von `uri` und gibt den neuen Snapshot zurück.
+    /// Remove all occurrences of `uri` and return the new snapshot.
     pub async fn remove_item(&self, id: &str, uri: &str) -> Result<String> {
         let path = format!("/playlists/{id}/items");
         let answer = self.call(Method::DELETE, &path, &[], Some(&json!({"items": [{"uri": uri}]}))).await?;
@@ -302,9 +300,9 @@ fn unique(tracks: impl Iterator<Item = Track>) -> Vec<Track> {
     tracks.filter(|track| seen.insert(track.uri.clone())).collect()
 }
 
-/// Eintrag einer Playlist, der Lieblingssongs oder des Verlaufs.
+/// Entry in a playlist, Liked Songs or listening history.
 fn parse_item(entry: &Value) -> Option<Track> {
-    // Playlists nennen das Feld seit 2026 `item`, alle anderen weiter `track`.
+    // Since 2026 playlists use `item`. Other endpoints still use `track`.
     parse_track(if entry["item"].is_object() { &entry["item"] } else { &entry["track"] }, None)
 }
 
@@ -313,7 +311,7 @@ fn parse_found(found: &Value, me: &str) -> Found {
     Found {
         tracks: tracks.iter().filter_map(|t| parse_track(t, None)).collect(),
         albums: list(&found["albums"]).iter().filter_map(parse_album).collect(),
-        // Spotify füllt Lücken bei Playlists mit `null` auf.
+        // Spotify fills gaps in playlists with `null`.
         playlists: list(&found["playlists"]).iter().filter_map(|p| parse_playlist(p, me)).collect(),
         more: tracks.len() >= SEARCH_PAGE,
     }
@@ -328,7 +326,7 @@ fn artists(value: &Value) -> String {
     names.join(", ")
 }
 
-/// Kleinstes Bild, das mindestens `size` Pixel breit ist.
+/// Smallest image at least `size` pixels wide.
 fn cover(value: &Value, size: u64) -> String {
     let images: Vec<_> = value["images"].as_array().into_iter().flatten().collect();
     let fitting = images
@@ -398,7 +396,7 @@ mod tests {
         ]});
         assert_eq!(cover(&album, 60), "s");
         assert_eq!(cover(&album, 200), "m");
-        // Selbst hochgeladene Playlist-Bilder haben keine Breite.
+        // User-uploaded playlist images lack a width.
         assert_eq!(cover(&json!({"images": [{"url": "x", "width": null}]}), 60), "x");
         assert_eq!(cover(&json!({"images": null}), 60), "");
     }
@@ -416,9 +414,9 @@ mod tests {
 
     #[test]
     fn marks_own_playlists() {
-        let playlist = json!({"id": "1", "name": "P", "owner": {"id": "me", "display_name": "Ich"}});
+        let playlist = json!({"id": "1", "name": "P", "owner": {"id": "me", "display_name": "Me"}});
         assert!(parse_playlist(&playlist, "me").unwrap().own);
-        assert!(!parse_playlist(&playlist, "du").unwrap().own);
+        assert!(!parse_playlist(&playlist, "you").unwrap().own);
         let playlist = json!({"id": "1", "owner": null, "images": null, "items": {"total": 7}, "tracks": {"total": 9}});
         assert_eq!(parse_playlist(&playlist, "me").unwrap().total, 7);
     }

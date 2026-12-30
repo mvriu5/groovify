@@ -1,4 +1,4 @@
-//! Seitenleiste: Suche, Startseite, Lieblingssongs, Playlists und Alben, Einstellungen.
+//! Sidebar with search, Home, Liked Songs, playlists, albums and settings.
 
 use super::*;
 
@@ -15,8 +15,8 @@ impl Root {
             }))
         };
         let empty = match self.tab {
-            Tab::Playlists => "Noch keine Playlists. Mit dem Plus legst du eine an.",
-            Tab::Albums => "Gespeicherte Alben landen hier.",
+            Tab::Playlists => "No playlists yet. Click + to create one.",
+            Tab::Albums => "Saved albums appear here.",
         };
         let home = div().size_9().flex_none().flex().items_center().justify_center().rounded(px(6.)).bg(theme::HOVER);
         div()
@@ -34,13 +34,13 @@ impl Root {
                     .px_2()
                     .flex_none()
                     .child(
-                        sidebar_row("home".into(), "Startseite".into(), self.view == View::Home)
+                        sidebar_row("home".into(), "Home".into(), self.view == View::Home)
                             .on_click(cx.listener(|this, _, _, cx| this.open(View::Home, cx)))
                             .child(home.child(glyph("home", 18., theme::TEXT)))
-                            .child(sidebar_text("Startseite".into(), None, theme::TEXT)),
+                            .child(sidebar_text("Home".into(), None, theme::TEXT)),
                     )
                     .child(
-                        sidebar_row("liked".into(), "Lieblingssongs".into(), self.view == View::Liked)
+                        sidebar_row("liked".into(), "Liked Songs".into(), self.view == View::Liked)
                             .on_click(cx.listener(|this, _, _, cx| this.open(View::Liked, cx)))
                             .on_hover(self.prefetch_on_hover(View::Liked, cx))
                             .group("liked-row")
@@ -51,7 +51,7 @@ impl Root {
                                 6.,
                                 cx,
                             )))
-                            .child(sidebar_text("Lieblingssongs".into(), None, self.name_color(&View::Liked))),
+                            .child(sidebar_text("Liked Songs".into(), None, self.name_color(&View::Liked))),
                     ),
             )
             .child(
@@ -72,7 +72,7 @@ impl Root {
                     .child(div().flex_1())
                     .when(self.tab == Tab::Playlists, |s| {
                         s.child(
-                            round_button("new-playlist", "Neue Playlist", "plus", 16., theme::MUTED).on_click(
+                            round_button("new-playlist", "New playlist", "plus", 16., theme::MUTED).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.open_dialog(menu::Dialog::Create { uris: Vec::new() }, window, cx)
                                 }),
@@ -133,18 +133,18 @@ impl Root {
             .child(self.search.clone())
             .when(filled, |s| {
                 s.child(
-                    round_button("clear-search", "Suche leeren", "close", 14., theme::MUTED)
+                    round_button("clear-search", "Clear search", "close", 14., theme::MUTED)
                         .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx))),
                 )
             })
     }
 
-    /// Unterste Zeile: Name und Einstellungen, dazu ein laufender Einschlaftimer.
+    /// Bottom row with account name, settings and any active sleep timer.
     fn render_account_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let initial: String = self.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        let name = if self.user.is_empty() { "Einstellungen".into() } else { self.user.clone() };
+        let name = if self.user.is_empty() { "Settings".into() } else { self.user.clone() };
         div().flex_none().p_2().border_t_1().border_color(theme::LINE).child(
-            sidebar_row("settings".into(), "Einstellungen".into(), self.view == View::Settings)
+            sidebar_row("settings".into(), "Settings".into(), self.view == View::Settings)
                 .h(px(44.))
                 .on_click(cx.listener(|this, _, _, cx| this.open(View::Settings, cx)))
                 .when(!initial.is_empty(), |s| {
@@ -214,12 +214,12 @@ impl Root {
         Some(row.into_any_element())
     }
 
-    /// Die Liste, die gerade läuft, trägt die Akzentfarbe.
+    /// Highlight the playing list with the accent color.
     fn name_color(&self, view: &View) -> Rgba {
         if self.is_source(view) { self.accent } else { theme::TEXT }
     }
 
-    /// Ruht die Maus kurz auf einem Eintrag, kommt sein Inhalt schon in den Cache.
+    /// Prefetch content after a short hover.
     pub(super) fn prefetch_on_hover(
         &self,
         view: View,
@@ -250,7 +250,7 @@ impl Tab {
     pub(super) fn label(self) -> &'static str {
         match self {
             Tab::Playlists => "Playlists",
-            Tab::Albums => "Alben",
+            Tab::Albums => "Albums",
         }
     }
 }

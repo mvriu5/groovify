@@ -1,4 +1,4 @@
-//! Geräteauswahl über der Playerleiste.
+//! Device picker above the player bar.
 
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub(super) struct Menu {
-    /// Geöffnet, weil zum Abspielen ein Gerät fehlt.
+    /// Opened because playback needs a device.
     needed: bool,
     _refresh: Task<()>,
 }
@@ -44,7 +44,7 @@ impl Root {
         self.player.pending = Some(device);
         self.player.pending_run += 1;
         let run = self.player.pending_run;
-        // Meldet sich das Gerät nicht, soll die Zeile nicht ewig warten.
+        // Limit how long the row waits for an unresponsive device.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(10)).await;
             let _ = this.update(cx, |this, cx| {
@@ -85,15 +85,15 @@ impl Root {
                     .px_2()
                     .pt_1p5()
                     .pb_2()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Gerät auswählen"))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("Select a device"))
                     .when(menu.needed, |s| {
-                        s.child(note("Wähle aus, wo die Musik laufen soll.").text_color(self.accent).pt_0p5())
+                        s.child(note("Choose where to play your music.").text_color(self.accent).pt_0p5())
                     }),
             )
             .children(devices.iter().enumerate().map(|(index, device)| self.device_row(index, device, cx)))
             .when(devices.is_empty(), |s| {
                 s.child(
-                    note("Öffne Spotify auf deinem Handy oder PC, dann erscheint das Gerät hier.").px_2().pt_1().pb_3(),
+                    note("Open Spotify on your phone or computer to see it here.").px_2().pt_1().pb_3(),
                 )
             })
             .when(setup, |s| s.child(self.setup_row(cx)));
@@ -117,9 +117,9 @@ impl Root {
         let pending = self.player.pending.as_ref() == Some(&device.id);
         let color = if device.active { self.accent } else { theme::TEXT };
         let detail = if pending {
-            Some("Verbindet …".into())
+            Some("Connecting…".into())
         } else if device.restricted {
-            Some("Lässt sich nicht fernsteuern".into())
+            Some("Remote control unavailable".into())
         } else if device.local {
             Some(device.name.clone())
         } else {
@@ -152,10 +152,10 @@ impl Root {
     fn setup_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let detail = match &self.player.soloist {
             Soloist::Working(text) => text.clone(),
-            Soloist::NeedsPairing { .. } => "Noch einmal in Spotify auswählen".into(),
-            _ => "Einmalig einrichten".into(),
+            Soloist::NeedsPairing { .. } => "Select again in Spotify".into(),
+            _ => "Set up once".into(),
         };
-        row("setup-local".into(), "computer", format!("Auf diesem {} abspielen", platform::COMPUTER).into(), Some(detail), theme::TEXT)
+        row("setup-local".into(), "computer", format!("Play on this {}", platform::COMPUTER).into(), Some(detail), theme::TEXT)
             .cursor_pointer()
             .hover(|s| s.bg(theme::HOVER))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -207,7 +207,7 @@ fn note(text: impl Into<SharedString>) -> gpui::Div {
     div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::MUTED).child(text.into())
 }
 
-/// Drei Balken, die sich zur Musik zu bewegen scheinen.
+/// Three bars that appear to move with the music.
 fn equalizer(color: Rgba) -> impl IntoElement {
     div().h(px(14.)).w(px(18.)).flex_none().flex().items_end().justify_center().gap(px(2.)).with_animation(
         "equalizer",
@@ -218,7 +218,7 @@ fn equalizer(color: Rgba) -> impl IntoElement {
     )
 }
 
-/// Ganze Perioden je Durchlauf, damit die Schleife nicht springt.
+/// Use whole periods for seamless loops.
 fn bar_height(bar: usize, t: f32) -> f32 {
     let (fast, slow, shift) = [(3., 1., 0.), (4., 2., 1.9), (5., 1., 3.7)][bar];
     let wave = |cycles: f32| (t * cycles * std::f32::consts::TAU + shift).sin();
