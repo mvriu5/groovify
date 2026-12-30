@@ -37,6 +37,7 @@ macro_rules! icons {
 }
 
 icons!(
+    "mini",
     "search", "heart", "heart-filled", "play", "pause", "next", "prev", "shuffle", "repeat",
     "repeat-one", "volume", "mute", "minimize", "maximize", "close", "home", "settings", "plus", "check", "more", "trash", "edit", "queue", "devices", "computer", "phone", "speaker", "tv", "expand", "collapse", "timer", "logout", "playlist", "liked", "liked-small", "back", "forward",
 );

@@ -291,7 +291,7 @@ impl Root {
                     .group_hover(group.clone(), |s| s.invisible())
                     .map(|s| {
                         if current && self.playing {
-                            s.child(glyph("volume", 16., self.accent))
+                            s.child(equalizer(self.accent))
                         } else {
                             s.child((index + 1).to_string())
                         }
@@ -465,6 +465,19 @@ impl Root {
             );
         Some(row.into_any_element())
     }
+}
+
+fn equalizer(color: Rgba) -> impl IntoElement {
+    use gpui::{Animation, AnimationExt as _};
+    div().h(px(16.)).flex().items_end().gap(px(2.)).children(
+        [0.83, 0.59, 0.71].into_iter().enumerate().map(move |(i, period)| {
+            let beat = Animation::new(Duration::from_secs_f32(period)).repeat_synced().with_max_fps(24.);
+            div().w(px(3.)).rounded(px(1.5)).bg(color).with_animation(("eq", i), beat, move |bar, t| {
+                let wave = (t * std::f32::consts::TAU + i as f32 * 2.).sin();
+                bar.h(px(9. + wave * 6.))
+            })
+        }),
+    )
 }
 
 pub(super) fn album_of(track: &Track) -> Album {

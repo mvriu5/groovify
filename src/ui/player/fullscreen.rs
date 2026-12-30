@@ -460,6 +460,15 @@ impl Root {
             .role(Role::Slider)
             .aria_label("Position")
             .group("full-seek")
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(full) = &this.player.full else { return };
+                let value = share(event.position.x, full.seek_bounds.get());
+                if this.player.preview != Some(value) {
+                    this.player.preview = Some(value);
+                    cx.notify();
+                }
+            }))
+            .children(self.seek_preview("full-seek", self.player.preview))
             .relative()
             .flex_1()
             .h_5()

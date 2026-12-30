@@ -104,7 +104,7 @@ struct Backend {
     events: Events,
     cache: Option<PathBuf>,
     session: RwLock<Option<Arc<Session>>>,
-    account: watch::Sender<Option<Arc<Account>>>,
+    account: watch::Sender<Option<Arc<Session>>>,
     /// Ladevorgang der geöffneten Ansicht. Die nächste Ansicht bricht ihn ab.
     open: Mutex<Option<AbortHandle>>,
 }
@@ -226,7 +226,7 @@ pub async fn run(
 }
 
 impl Backend {
-    fn new(events: Events, cache: Option<PathBuf>) -> (Arc<Self>, watch::Receiver<Option<Arc<Account>>>) {
+    fn new(events: Events, cache: Option<PathBuf>) -> (Arc<Self>, watch::Receiver<Option<Arc<Session>>>) {
         let (account, account_seen) = watch::channel(None);
         let backend = Self { events, cache, session: RwLock::new(None), account, open: Mutex::new(None) };
         (Arc::new(backend), account_seen)
@@ -293,12 +293,12 @@ impl Backend {
     /// Zeigt sofort, was der Cache kennt.
     async fn start(&self, api: Api, store: Store, identity: &Identity) -> Arc<Session> {
         let account = Arc::new(Account { api, me: identity.me.clone() });
-        let session = Session::new(account.clone(), self.events.clone(), store);
+        let session = Session::new(account, self.events.clone(), store);
         session.show_cached().await;
         if let Some(old) = self.session.write().unwrap().replace(session.clone()) {
             old.close();
         }
-        self.account.send_replace(Some(account));
+        self.account.send_replace(Some(session.clone()));
         self.events.send(Event::LoggedIn { name: identity.name.clone().into() });
         session
     }

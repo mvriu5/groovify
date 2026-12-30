@@ -49,14 +49,14 @@ export const landing = `
     <section class="preview wrap" id="features">
       <div>
         <h2>Deine Musik.<br>Auf einen Blick.</h2>
-        <p>Spring mit Strg + K direkt zur Suche oder stöbere in deinen Playlists, Alben und Lieblingssongs. Bereits geladene Listen öffnen sich aus dem lokalen Speicher.</p>
+        <p>Spring mit Strg + K zur Suche oder stöbere in deinen Playlists. Drei animierte Balken zeigen dir, welcher Song läuft. Fahr mit der Maus über die Zeitleiste, um vor dem Springen die genaue Zeit zu sehen.</p>
       </div>
-      <figure><img src="${screenshot}" width="1120" height="760" loading="lazy" alt="Groovify mit geöffneten Lieblingssongs und der Wiedergabeleiste"><figcaption>Die Akzentfarbe folgt dem aktuellen Cover.</figcaption></figure>
+      <figure><img src="${screenshot}" width="1120" height="760" loading="lazy" alt="Groovify mit geöffneten Lieblingssongs und der Wiedergabeleiste"><figcaption>Bereits geladene Listen öffnen sich aus dem lokalen Speicher.</figcaption></figure>
     </section>
     <section class="gallery" aria-labelledby="gallery-title">
       <div class="wrap">
         <h2 id="gallery-title">Wie klingt Farbe?</h2>
-        <p>Groovify übernimmt die Akzentfarbe des Covers. Wähle eine Platte und probier es aus.</p>
+        <p>Beim Songwechsel blendet Groovify das neue Cover ein und färbt die Playerleiste sanft mit. Wähle eine Platte und probier den Farbwechsel aus.</p>
         <div class="albums">
           <button aria-pressed="true"><img src="${covers[0]}" alt="" loading="lazy">Slow Orbit</button>
           <button aria-pressed="false"><img src="${covers[1]}" alt="" loading="lazy">Glass Harbor</button>
@@ -78,7 +78,7 @@ export const landing = `
   <div class="wrap controls-layout">
     <div class="controls-copy">
       <h2 id="controls-title">Alles im Griff.</h2>
-      <p>Steuere die Musik auf deinem Handy, deinem Rechner oder deinen Spotify-Lautsprechern direkt vom Schreibtisch aus.</p>
+      <p>Steuere die Musik auf deinem Handy, Rechner oder Lautsprecher. Beim Arbeiten hält der schwebende Mini-Player Cover, Titel und Wiedergabetasten in Reichweite.</p>
       <dl>
         <div><dt>Play / Pause</dt><dd>Leertaste</dd></div>
         <div><dt>Song wechseln</dt><dd><span data-mod>Strg</span> + ← / →</dd></div>
@@ -148,7 +148,8 @@ export const landing = `
         <details><summary>Was brauche ich für Groovify?</summary><p>Spotify Premium und die Client ID deiner eigenen Spotify-App. Die <a href="./" data-view="download" data-section="einrichtung">Einrichtung</a> führt dich Schritt für Schritt durch die Anmeldung.</p></details>
         <details><summary>Kann ich direkt am Computer hören?</summary><p>Ja. Richte dafür einmalig <a href="https://github.com/mvriu5/groovify#play-music">Spotify Soloist</a> in Groovify ein. Alternativ steuerst du die Spotify-App auf deinem Computer, Handy oder Lautsprecher.</p></details>
         <details><summary>Was macht Groovify so schlank?</summary><p>Die Oberfläche ist in Rust mit GPUI geschrieben und läuft ohne eingebauten Browser. Groovify konzentriert sich ganz auf Songs, Alben und Playlists.</p></details>
-        <details><summary>Wo bleiben meine Daten?</summary><p>Deine Anmeldung liegt im macOS-Schlüsselbund oder in der Windows-Anmeldeinformationsverwaltung. Einstellungen, Listen und Cover speichert Groovify lokal in deinem Benutzerordner unter <code>.groovify</code>.</p></details>
+        <details><summary>Sehe ich auch den letzten Song vom Handy?</summary><p>Ja, wenn Spotify ihn als aktuellen Titel oder im Hörverlauf meldet. Ohne aktive Wiedergabe zeigt Groovify den letzten bekannten Song mit Cover an. Drückst du dann auf Play, startet er von vorn.</p></details>
+        <details><summary>Wo bleiben meine Daten?</summary><p>Deine Anmeldung liegt im macOS-Schlüsselbund oder in der Windows-Anmeldeinformationsverwaltung. Einstellungen, Listen, Cover und den zuletzt gehörten Titel speichert Groovify lokal in deinem Benutzerordner unter <code>.groovify</code>.</p></details>
       </div>
     </section>
     <div class="closing"><h2>Leg los.</h2><a class="btn" href="./" data-view="download">Groovify herunterladen ↓</a></div>

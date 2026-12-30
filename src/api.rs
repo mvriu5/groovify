@@ -218,9 +218,14 @@ impl Api {
         Ok(page.filter_map(parse_item))
     }
 
-    pub async fn recent(&self) -> Result<Vec<Track>> {
+    pub async fn recent(&self) -> Result<(Vec<Track>, Option<i64>)> {
         let page = self.get("/me/player/recently-played", &[("limit", "50")]).await?;
-        Ok(unique(list(&page).iter().filter_map(parse_item)))
+        let mut entries = list(&page).iter().filter_map(|entry| Some((parse_item(entry)?, entry))).peekable();
+        let played_at = entries.peek().and_then(|(_, entry)| {
+            time::OffsetDateTime::parse(entry["played_at"].as_str()?, &time::format_description::well_known::Rfc3339)
+                .ok().map(|date| date.unix_timestamp())
+        });
+        Ok((unique(entries.map(|(track, _)| track)), played_at))
     }
 
     pub async fn top(&self) -> Result<Vec<Track>> {

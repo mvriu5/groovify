@@ -466,7 +466,7 @@ impl Root {
     }
 
     fn apply_accent(&mut self) {
-        self.accent = self.settings.accent.map_or(self.cover_accent, rgb);
+        self.fade_accent();
     }
 
     fn search_soon(&mut self, cx: &mut Context<Self>) {
@@ -750,6 +750,18 @@ impl Root {
             .child(glyph(if playing { "pause" } else { "play" }, size * 0.44, theme::SIDEBAR))
     }
 
+    fn seek_preview(&self, id: &'static str, position: Option<f32>) -> Option<Div> {
+        let duration = self.now.as_ref()?.duration_ms;
+        let fraction = position?;
+        if duration == 0 { return None }
+        Some(div().absolute().bottom(px(if id == "seek" { 64. } else { 22. }))
+            .left(relative(fraction)).ml(px(-27.)).w(px(54.))
+            .py_1().text_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+            .rounded_md().bg(rgb(0x303033)).text_color(theme::TEXT).shadow_md()
+            .invisible().group_hover(id, |s| s.visible())
+            .child(clock((duration as f32 * fraction) as u32)))
+    }
+
     fn slider(&self, slider: Slider, value: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, label, bounds) = match slider {
             Slider::Seek => ("seek", "Position", self.seek_bounds.clone()),
@@ -762,6 +774,15 @@ impl Root {
             .role(Role::Slider)
             .aria_label(label)
             .group(id)
+            .when(slider == Slider::Seek, |s| {
+                s.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    let value = this.slider_value(Slider::Seek, event.position.x);
+                    if this.player.preview != Some(value) {
+                        this.player.preview = Some(value);
+                        cx.notify();
+                    }
+                })).children(self.seek_preview("seek", self.player.preview))
+            })
             .relative()
             .flex_1()
             .h_4()
@@ -908,6 +929,7 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_player_art(window);
         let width = f32::from(window.viewport_size().width);
         let wide = width >= 960.;
         let sidebar = if wide { 256. } else { 212. };

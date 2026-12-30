@@ -50,6 +50,8 @@ pub enum InputEvent {
 }
 
 pub struct TextInput {
+    blink: Option<gpui::Task<()>>,
+    caret_hidden: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -69,6 +71,8 @@ impl TextInput {
     pub fn new(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
+            blink: None,
+            caret_hidden: false,
             content: "".into(),
             placeholder: placeholder.into(),
             selected: 0..0,
@@ -94,13 +98,13 @@ impl TextInput {
         self.content = text.into();
         self.selected = self.content.len()..self.content.len();
         self.marked = None;
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.content.len();
         self.reversed = false;
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,7 +203,7 @@ impl TextInput {
         self.selected = offset..offset;
         self.reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -213,7 +217,7 @@ impl TextInput {
             self.selected = self.selected.end..self.selected.start;
         }
         window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn cursor(&self) -> usize {
@@ -319,7 +323,7 @@ impl EntityInputHandler for TextInput {
         self.selected = self.from_utf16(&range);
         self.reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -333,7 +337,7 @@ impl EntityInputHandler for TextInput {
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
         window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn replace_text_in_range(
@@ -348,7 +352,7 @@ impl EntityInputHandler for TextInput {
         self.marked = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -367,7 +371,7 @@ impl EntityInputHandler for TextInput {
         };
         window.notify_text_input_changed(&self.focus_handle);
         cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.reset_caret(cx);
     }
 
     fn bounds_for_range(
@@ -507,7 +511,7 @@ impl Element for TextElement {
         let Some(Prepared { line, marker, is_cursor }) = prepared.take() else { return };
         let focus = self.0.read(cx).focus_handle.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
-        if focus.is_focused(window) || !is_cursor {
+        if !is_cursor || (focus.is_focused(window) && window.is_window_active() && !self.0.read(cx).caret_hidden) {
             window.paint_quad(marker);
         }
         let _ = line.paint(bounds.origin, window.line_height(), TextAlign::Left, None, window, cx);
@@ -518,8 +522,29 @@ impl Element for TextElement {
     }
 }
 
+impl TextInput {
+    fn reset_caret(&mut self, cx: &mut Context<Self>) {
+        self.blink = None;
+        self.caret_hidden = false;
+        cx.notify();
+    }
+}
+
 impl Render for TextInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus_handle.is_focused(window) || !window.is_window_active() || !self.selected.is_empty() {
+            self.blink = None;
+            self.caret_hidden = false;
+        } else if self.blink.is_none() {
+            self.blink = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(530)).await;
+                let _ = this.update(cx, |input, cx| {
+                    input.caret_hidden = !input.caret_hidden;
+                    input.blink = None;
+                    cx.notify();
+                });
+            }));
+        }
         div()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)

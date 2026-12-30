@@ -57,7 +57,14 @@ struct Prefetch {
     done: HashMap<String, Instant>,
 }
 
+#[derive(Clone, Default)]
+pub struct History {
+    pub tracks: Vec<Track>,
+    pub played_at: Option<i64>,
+}
+
 pub struct Session {
+    history: tokio::sync::Mutex<Option<(Instant, History)>>,
     pub account: Arc<Account>,
     pub store: Store,
     events: Events,
@@ -76,6 +83,7 @@ impl Session {
     pub fn new(account: Arc<Account>, events: Events, store: Store) -> Arc<Self> {
         Arc::new(Self {
             account,
+            history: Default::default(),
             store,
             events,
             library: Default::default(),
@@ -99,6 +107,7 @@ impl Session {
     }
 
     pub async fn clear_cache(&self) -> std::io::Result<()> {
+        *self.history.lock().await = None;
         self.searches.lock().unwrap().clear();
         self.checked.lock().unwrap().clear();
         self.prefetch.lock().unwrap().done.clear();
@@ -365,6 +374,22 @@ impl Session {
         Ok((all, total))
     }
 
+    pub fn cached_recent(&self) -> Option<Track> {
+        self.library.lock().unwrap().home.as_ref()?.recent.first().cloned()
+    }
+
+    // Startseite und Player fragen beim Start oft gleichzeitig an.
+    pub async fn history(&self) -> Result<History> {
+        let mut cached = self.history.lock().await;
+        if let Some((at, history)) = &*cached && at.elapsed() < MINUTE {
+            return Ok(history.clone());
+        }
+        let (tracks, played_at) = self.account.api.recent().await?;
+        let history = History { tracks, played_at };
+        *cached = Some((Instant::now(), history.clone()));
+        Ok(history)
+    }
+
     async fn home(&self) -> Result<()> {
         let cached = self.library.lock().unwrap().home.clone();
         if let Some(home) = &cached {
@@ -373,7 +398,7 @@ impl Session {
                 return Ok(());
             }
         }
-        let (recent, top) = tokio::join!(self.account.api.recent(), self.account.api.top());
+        let (recent, top) = tokio::join!(self.history(), self.account.api.top());
         let complete = recent.is_ok() && top.is_ok();
         if let (Err(error), Err(_)) = (&recent, &top) {
             let error = anyhow::anyhow!("{error}");
@@ -384,7 +409,7 @@ impl Session {
             return Ok(());
         }
         let old = cached.clone().unwrap_or_default();
-        let home = Home { recent: recent.unwrap_or(old.recent), top: top.unwrap_or(old.top) };
+        let home = Home { recent: recent.map(|history| history.tracks).unwrap_or(old.recent), top: top.unwrap_or(old.top) };
         if cached.as_ref() != Some(&home) {
             self.send(Event::Home(home.clone()));
         }
@@ -874,7 +899,7 @@ pub mod tests {
         std::iter::from_fn(|| events.try_recv().ok()).collect()
     }
 
-    fn session(server: &Server, temp: &Temp) -> (Arc<Session>, UnboundedReceiver<Event>) {
+    pub fn session(server: &Server, temp: &Temp) -> (Arc<Session>, UnboundedReceiver<Event>) {
         let (sender, events) = futures::channel::mpsc::unbounded();
         let http = reqwest::Client::new();
         let out = Events::new(sender, Arc::new(Covers::new(http, None)));

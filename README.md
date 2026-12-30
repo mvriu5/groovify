@@ -45,9 +45,11 @@ To play through Groovify itself, set it up once:
 2. In Groovify, open the settings, paste the key under **Dieser PC** (**Dieser Mac** on macOS) and select **Einrichten**. Groovify downloads Soloist from Spotify.
 3. Open the Spotify app on the same computer and choose **Groovify** as the device.
 
+When no Spotify session is active, Groovify shows the last song and its cover from the local cache or your Spotify listening history. Press Play to start that song from the beginning.
+
 ### Where your data is stored
 
-The Spotify sign-in is kept in Windows Credential Manager or the macOS keychain. Everything else is in `~/.groovify`: settings, a cache of your lists and covers, and Soloist with its key.
+The Spotify sign-in is kept in Windows Credential Manager or the macOS keychain. Everything else is in `~/.groovify`, including settings, a cache of your lists, covers and last song, and Soloist with its key.
 
 ## Shortcuts
 

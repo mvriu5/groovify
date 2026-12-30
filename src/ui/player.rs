@@ -3,9 +3,12 @@
 mod ambient;
 mod devices;
 mod fullscreen;
+mod mini;
 mod setup;
 
+use std::time::Instant;
 use gpui::{
+    Rgba, Div, linear_color_stop, linear_gradient,
     AnyView, AnyWindowHandle, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString, Window,
     div, prelude::*, px, relative, rgb,
 };
@@ -21,6 +24,11 @@ use crate::{
 const BAR: f32 = 88.;
 
 pub struct State {
+    mini: Option<AnyWindowHandle>,
+    art: Option<(SharedString, SharedString)>,
+    previous_art: Option<((SharedString, SharedString), Instant)>,
+    tint: Option<(Rgba, Instant)>,
+    pub(super) preview: Option<f32>,
     window: AnyWindowHandle,
     devices: Vec<Device>,
     menu: Option<devices::Menu>,
@@ -45,6 +53,11 @@ impl State {
         })
         .detach();
         Self {
+            mini: None,
+            art: None,
+            previous_art: None,
+            tint: None,
+            preview: None,
             window: window.window_handle(),
             devices: Vec::new(),
             menu: None,
@@ -69,6 +82,44 @@ impl State {
 }
 
 impl Root {
+    pub(super) fn fade_accent(&mut self) {
+        self.player.tint = Some((self.accent, Instant::now()));
+    }
+
+    fn tint(&self, window: &Window) -> Rgba {
+        let target = self.settings.accent.map_or(self.cover_accent, rgb);
+        let Some((from, start)) = self.player.tint else { return target };
+        from.blend(target.opacity(fade(start, window)))
+    }
+
+    pub(super) fn update_player_art(&mut self, window: &Window) {
+        self.accent = self.tint(window);
+        let art = self.now.as_ref().map(|song| (song.cover.clone(), song.album.clone()));
+        if self.player.art != art {
+            self.player.previous_art = self.player.art.take().map(|old| (old, Instant::now()));
+            self.player.art = art;
+        }
+        if self.player.previous_art.as_ref().is_some_and(|(_, start)| start.elapsed().as_secs_f32() >= 0.42) {
+            self.player.previous_art = None;
+        }
+    }
+
+    fn player_cover(&self, window: &Window, size: f32) -> Div {
+        let Some(now) = &self.now else { return div().size(px(size)) };
+        cover(&now.cover, &now.album, size, 7.).relative()
+            .when_some(self.player.previous_art.as_ref(), |s, ((url, album), start)| {
+                s.child(cover(url, album, size, 7.).absolute().inset_0().opacity(1. - fade(*start, window)))
+            })
+    }
+
+    fn ambient_bar(&self, window: &Window) -> Div {
+        div().when(self.now.is_some(), |s| {
+            let tint = self.tint(window);
+            s.bg(linear_gradient(100., linear_color_stop(tint.opacity(0.20), 0.),
+                linear_color_stop(tint.opacity(0.012), 0.80)))
+        })
+    }
+
     pub(super) fn player_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
             Event::Devices(devices) => {
@@ -88,6 +139,7 @@ impl Root {
             // Meist die Begründung, warum ein Wechsel nicht geklappt hat.
             Event::Notice(_) => self.player.pending = None,
             Event::LoginRequired { .. } => {
+                self.close_mini(cx);
                 self.close_fullscreen(cx);
                 self.player.menu = None;
                 self.player.devices.clear();
@@ -131,7 +183,7 @@ impl Root {
         true
     }
 
-    pub(super) fn render_player(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_player(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let duration = self.now.as_ref().map_or(0, |now| now.duration_ms);
         let progress = match self.drag {
             Some((Slider::Seek, value)) => value,
@@ -158,7 +210,7 @@ impl Root {
                     .flex_none()
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.open_fullscreen(cx)))
-                    .child(cover(&now.cover, &now.album, 52., 7.))
+                    .child(self.player_cover(window, 52.))
                     .child(
                         div()
                             .absolute()
@@ -187,7 +239,7 @@ impl Root {
                 )
                 .child(self.icon_button("like", label, heart, toggle(self.liked), cx, Self::toggle_liked))
         });
-        let bar = div()
+        let bar = self.ambient_bar(window)
             .h(px(BAR))
             .flex_none()
             .w_full()
@@ -277,7 +329,7 @@ impl Root {
         });
         div()
             .w(relative(0.27))
-            .min_w(px(168.))
+            .min_w(px(188.))
             .flex_none()
             .flex()
             .items_center()
@@ -295,8 +347,18 @@ impl Root {
                 .when(open, |s| s.bg(theme::ACTIVE)),
             )
             .child(volume)
+            .child(self.icon_button("mini", "Mini-Player", "mini",
+                if self.player.mini.is_some() { self.accent } else { theme::MUTED }, cx, Self::toggle_mini).tooltip(tip("Mini-Player")))
             .child(self.icon_button("fullscreen", "Vollbild", "expand", theme::MUTED, cx, Self::open_fullscreen))
     }
+}
+
+fn fade(start: Instant, window: &Window) -> f32 {
+    let t = (start.elapsed().as_secs_f32() / 0.42).min(1.);
+    if t < 1. {
+        window.request_animation_frame();
+    }
+    t * t * (3. - 2. * t)
 }
 
 struct Tip(SharedString);

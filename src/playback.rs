@@ -16,6 +16,7 @@ use tokio::{
 use crate::{
     api::{Api, ApiError, parse_track},
     backend::{Account, Events},
+    library::{History, Session},
     model::{COLLECTION, Command, Device, DeviceKind, Event, Repeat, Settings, Soloist, Track, View},
     soloist::{self, Folder, Message, Service, Update, percent},
 };
@@ -29,7 +30,7 @@ const WINDOW: usize = 100;
 pub async fn run(
     events: Events,
     mut commands: UnboundedReceiver<Command>,
-    mut account: watch::Receiver<Option<Arc<Account>>>,
+    mut account: watch::Receiver<Option<Arc<Session>>>,
     mut settings: watch::Receiver<Settings>,
 ) {
     let accents = events.clone();
@@ -44,7 +45,7 @@ pub async fn run(
     loop {
         let volume_due = player.volume_sent + VOLUME_GAP;
         let poll_due = player.next_poll;
-        let may_poll = player.account.is_some() && player.poll.is_none();
+        let may_poll = player.session.is_some() && player.poll.is_none();
         tokio::select! {
             command = commands.recv() => match command {
                 Some(command) => player.command(command).await,
@@ -55,7 +56,7 @@ pub async fn run(
                     return;
                 }
                 let account = account.borrow_and_update().clone();
-                player.set_account(account);
+                player.set_account(account).await;
             }
             changed = settings.changed() => {
                 if changed.is_err() {
@@ -69,6 +70,7 @@ pub async fn run(
             _ = sleep_until(volume_due), if player.pending_volume.is_some() => player.send_volume().await,
             _ = sleep_until(poll_due), if may_poll => player.start_poll(),
         }
+        player.save_last().await;
     }
 }
 
@@ -79,9 +81,16 @@ async fn next_update(service: &mut Option<Service>) -> Option<Update> {
     }
 }
 
-type Poll = JoinHandle<(u64, Result<Value>)>;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LastTrack {
+    track: Track,
+    at: i64,
+}
 
-async fn finished(poll: &mut Option<Poll>) -> Option<(u64, Result<Value>)> {
+type PollResult = (u64, Result<Value>, Option<History>);
+type Poll = JoinHandle<PollResult>;
+
+async fn finished(poll: &mut Option<Poll>) -> Option<PollResult> {
     let Some(running) = poll else { return std::future::pending().await };
     let result = running.await.ok();
     *poll = None;
@@ -148,8 +157,12 @@ impl Output {
 }
 
 struct Player {
+    session: Option<Arc<Session>>,
+    pending_last: Option<LastTrack>,
+    last_at: i64,
+    next_history: Instant,
+    restored: bool,
     events: Output,
-    account: Option<Arc<Account>>,
     settings: Settings,
     folder: Option<Folder>,
     service: Option<Service>,
@@ -180,7 +193,11 @@ impl Player {
         let now = Instant::now();
         Self {
             events,
-            account: None,
+            session: None,
+            pending_last: None,
+            last_at: 0,
+            next_history: now,
+            restored: false,
             settings,
             folder: Folder::default(),
             service: None,
@@ -202,30 +219,70 @@ impl Player {
         }
     }
 
-    fn set_account(&mut self, account: Option<Arc<Account>>) {
+    async fn set_account(&mut self, session: Option<Arc<Session>>) {
         self.epoch += 1;
+        self.show_track(None);
+        self.show_context(None);
+        self.last_at = 0;
+        self.empty_polls = 0;
+        self.next_history = Instant::now();
         self.next_poll = Instant::now();
         self.errors = 0;
         self.no_collection = false;
         self.pending_volume = None;
-        if account.is_none() {
+        if let Some(session) = &session {
+            if let Some(last) = session.store.read::<LastTrack>("last-track").await {
+                self.restore(last);
+            } else if let Some(track) = session.cached_recent() {
+                self.restore(LastTrack { track, at: 0 });
+            }
+            self.local("get_state", json!({}));
+        } else {
             if self.local_active {
                 self.local("pause", json!({}));
             }
-            self.show_track(None);
             self.devices.clear();
             self.events.send(Event::Devices(Vec::new()));
-        } else {
-            self.local("get_state", json!({}));
         }
-        self.account = account;
+        self.session = session;
+    }
+
+    fn account(&self) -> Option<Arc<Account>> {
+        self.session.as_ref().map(|session| session.account.clone())
+    }
+
+    async fn save_last(&mut self) {
+        if let (Some(session), Some(last)) = (&self.session, self.pending_last.take()) {
+            session.store.write("last-track", Arc::new(last)).await;
+        }
     }
 
     // Anzeige: Ereignisse nur bei Änderungen
 
     fn show_track(&mut self, track: Option<Track>) {
+        let restored = std::mem::take(&mut self.restored);
+        if let Some(song) = &track
+            && song.uri.starts_with("spotify:track:") && !song.name.is_empty()
+            && (restored || self.shown.track.as_ref().is_none_or(|old| old.uri != song.uri || old.name.is_empty()))
+        {
+            self.last_at = time::OffsetDateTime::now_utc().unix_timestamp();
+            self.pending_last = Some(LastTrack { track: song.clone(), at: self.last_at });
+        }
+        self.display_track(track);
+    }
+
+    fn restore(&mut self, last: LastTrack) {
+        self.last_at = last.at;
+        self.restored = true;
+        self.display_track(Some(last.track));
+        self.show_context(None);
+        self.show_playing(false, 0);
+    }
+
+    fn display_track(&mut self, track: Option<Track>) {
         let same = match (&self.shown.track, &track) {
-            (Some(old), Some(new)) => old.uri == new.uri && !old.name.is_empty(),
+            (Some(old), Some(new)) => old.uri == new.uri && !old.name.is_empty()
+                && !(old.cover.is_empty() && !new.cover.is_empty()),
             (None, None) => true,
             _ => false,
         };
@@ -450,7 +507,7 @@ impl Player {
             Some(Update::State(state)) => {
                 let ready = state == Soloist::Ready;
                 self.show_soloist(state);
-                if ready && let Some(account) = self.account.clone() {
+                if ready && let Some(account) = self.account() {
                     let _ = self.fetch_devices(&account).await;
                 }
             }
@@ -511,7 +568,7 @@ impl Player {
     }
 
     fn follows_local(&self) -> bool {
-        self.local_active && self.account.is_some()
+        self.local_active && self.session.is_some()
     }
 
     async fn set_local_active(&mut self, active: bool) {
@@ -527,7 +584,7 @@ impl Player {
         match self.devices.iter().find(|d| d.local).map(|d| d.id.clone()) {
             Some(id) => self.activate_in_list(&id),
             None => {
-                if let Some(account) = self.account.clone() {
+                if let Some(account) = self.account() {
                     let _ = self.fetch_devices(&account).await;
                 }
             }
@@ -542,7 +599,7 @@ impl Player {
     }
 
     fn start_poll(&mut self) {
-        let Some(account) = self.account.clone() else { return };
+        let Some(session) = self.session.clone() else { return };
         if self.local_active {
             // Kostet nichts und fängt verpasste Meldungen ab.
             self.local("get_state", json!({}));
@@ -550,14 +607,22 @@ impl Player {
             return;
         }
         let epoch = self.epoch;
+        let check_history = Instant::now() >= self.next_history && self.burst == 0
+            && (self.restored || self.shown.track.is_none() || self.empty_polls > 0);
         self.poll = Some(tokio::spawn(async move {
             let query = [("additional_types", "track,episode")];
-            (epoch, account.api.call(Method::GET, "/me/player", &query, None).await)
+            let result = session.account.api.call(Method::GET, "/me/player", &query, None).await;
+            let history = if check_history && result.as_ref().is_ok_and(player_idle) {
+                Some(session.history().await.unwrap_or_default())
+            } else {
+                None
+            };
+            (epoch, result, history)
         }));
     }
 
-    fn polled(&mut self, result: Option<(u64, Result<Value>)>) {
-        let Some((epoch, result)) = result else {
+    fn polled(&mut self, result: Option<PollResult>) {
+        let Some((epoch, result, history)) = result else {
             self.next_poll = Instant::now() + Duration::from_secs(10);
             return;
         };
@@ -569,6 +634,17 @@ impl Player {
             Ok(value) => {
                 self.errors = 0;
                 self.apply(parse_player(&value));
+                if let Some(history) = history {
+                    self.next_history = Instant::now() + Duration::from_secs(300);
+                    let at = history.played_at.unwrap_or_default();
+                    if (self.shown.track.is_none() || self.restored)
+                        && (self.last_at == 0 || at > self.last_at)
+                        && let Some(track) = history.tracks.into_iter().next()
+                    {
+                        self.pending_last = Some(LastTrack { track: track.clone(), at });
+                        self.restore(LastTrack { track, at });
+                    }
+                }
             }
             // Ohne Hinweis: Das Netz kann kurz weg sein, und bei jedem Versuch zu melden nervt.
             Err(_) => self.errors += 1,
@@ -591,7 +667,13 @@ impl Player {
             self.empty_polls += 1;
             // Beim Gerätewechsel meldet Spotify kurz nichts.
             if self.empty_polls >= 2 && self.burst <= 1 {
-                self.show_track(None);
+                if self.shown.track.as_ref().is_some_and(|track| track.uri.starts_with("spotify:track:")) {
+                    self.restored = true;
+                    self.show_context(None);
+                    self.show_playing(false, 0);
+                } else {
+                    self.show_track(None);
+                }
                 self.activate_in_list("");
             }
             return;
@@ -636,7 +718,7 @@ impl Player {
             }
             _ => {}
         }
-        let Some(account) = self.account.clone() else {
+        let Some(account) = self.account() else {
             return self.events.send(Event::Notice("Nicht angemeldet.".into()));
         };
         let refresh = matches!(command, Command::RefreshDevices);
@@ -662,6 +744,13 @@ impl Player {
                 self.play(account, Start { view, uris, track, shuffle, repeat }).await?;
             }
             Command::Resume => {
+                if self.restored && let Some(song) = &self.shown.track {
+                    let uri = song.uri.to_string();
+                    return self.play(account, Start {
+                        view: View::Home, uris: vec![uri.clone()], track: Some(uri),
+                        shuffle: self.shown.shuffle.unwrap_or(false), repeat: self.shown.repeat.unwrap_or(Repeat::Off),
+                    }).await;
+                }
                 if local {
                     self.local("play", json!({}));
                 } else if self.active().is_none() {
@@ -835,6 +924,7 @@ impl Player {
     }
 
     fn started(&mut self, track: Option<String>) {
+        self.restored = false;
         let now = Instant::now();
         if self.shown.track.as_ref().is_some_and(|shown| Some(shown.uri.as_ref()) == track.as_deref()) {
             self.show_playing(true, 0);
@@ -895,7 +985,7 @@ impl Player {
         let level = percent(volume);
         if self.local_active {
             self.local("set_volume", json!({"volume": level}));
-        } else if let Some(account) = self.account.clone()
+        } else if let Some(account) = self.account()
             && let Some(device) = self.active().filter(|d| d.volume.is_some()).map(|d| d.id.clone())
         {
             self.epoch += 1;
@@ -1070,8 +1160,12 @@ struct Remote {
 }
 
 /// `None`: Es läuft nirgends etwas.
+fn player_idle(player: &Value) -> bool {
+    !player["device"].is_object() || (player["item"].is_null() && player["is_playing"] == false)
+}
+
 fn parse_player(player: &Value) -> Option<Remote> {
-    if !player["device"].is_object() {
+    if player_idle(player) {
         return None;
     }
     let repeat = match player["repeat_state"].as_str() {
@@ -1188,6 +1282,8 @@ mod tests {
         assert_eq!((track.name.as_ref(), track.artists.as_ref(), track.cover.as_ref()), ("Folge", "Sendung", "s"));
         value["item"] = Value::Null;
         assert!(parse_player(&value).unwrap().track.is_none());
+        value["is_playing"] = json!(false);
+        assert!(parse_player(&value).is_none());
     }
 
     #[test]
@@ -1282,6 +1378,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restores_cover_then_prefers_newer_history_and_live_playback() {
+        use crate::{cache::tests::Temp, library::tests::{server, session}};
+        let temp = Temp::new("last-track");
+        let spotify = server(|_, path, _| match path {
+            "/me/player" => (204, Value::Null),
+            "/me/player/recently-played" => {
+                let mut song = player()["item"].clone();
+                song["uri"] = json!("spotify:track:2");
+                song["album"]["images"] = json!([{"url":"phone.jpg","height":64}]);
+                (200, json!({"items":[{"track":song,"played_at":"2025-01-01T00:00:00.000Z"}]}))
+            }
+            _ => (404, Value::Null),
+        }).await;
+        let (first, _events) = session(&spotify, &temp);
+        let (mut original, _out) = engine();
+        original.set_account(Some(first)).await;
+        let mut live = player();
+        live["item"]["album"]["images"] = json!([{"url":"cached.jpg","height":64}]);
+        original.apply(parse_player(&live));
+        original.pending_last.as_mut().unwrap().at = 1;
+        original.save_last().await;
+
+        let (second, _events) = session(&spotify, &temp);
+        let (mut reopened, _out) = engine();
+        reopened.set_account(Some(second)).await;
+        assert_eq!(reopened.shown.track.as_ref().unwrap().cover.as_ref(), "cached.jpg");
+        assert_eq!(reopened.shown.playing, Some(false));
+        reopened.start_poll();
+        let result = finished(&mut reopened.poll).await;
+        reopened.polled(result);
+        assert_eq!(reopened.shown.track.as_ref().unwrap().cover.as_ref(), "phone.jpg");
+        assert_eq!(reopened.last_at, 1735689600);
+        assert_eq!(reopened.shown.playing, Some(false));
+        let older = History { tracks: vec![parse_track(&live["item"], None).unwrap()], played_at: Some(2) };
+        reopened.polled(Some((reopened.epoch, Ok(Value::Null), Some(older))));
+        assert_eq!(reopened.shown.track.as_ref().unwrap().cover.as_ref(), "phone.jpg");
+        reopened.apply(parse_player(&live));
+        assert!(!reopened.restored);
+        assert_eq!(reopened.shown.playing, Some(true));
+        reopened.set_account(None).await;
+        assert!(reopened.shown.track.is_none());
+    }
+
+    #[tokio::test]
     async fn reports_only_changes_and_respects_own_commands() {
         let (mut player, mut events) = engine();
         let mut drain = move || {
@@ -1321,7 +1461,9 @@ mod tests {
         player.apply(None);
         assert_eq!(drain(), [""; 0]);
         player.apply(None);
-        assert_eq!(drain(), ["NowPlaying", "Devices"]);
+        assert_eq!(drain(), ["Paused", "Devices"]);
+        assert!(player.restored);
+        assert_eq!(player.shown.track.as_ref().unwrap().uri.as_ref(), "spotify:track:9");
     }
 
     #[tokio::test]
