@@ -93,6 +93,7 @@ impl Root {
         let tile = |id: ElementId, name: SharedString, art: Div, view: View, cx: &mut Context<Self>| {
             let group = SharedString::from(format!("tile-{id}"));
             let play = self.cover_play(view.clone(), group.clone(), 56., 8., cx);
+            let color = self.name_color(&view);
             div()
                 .id(id)
                 .role(Role::Button)
@@ -112,7 +113,14 @@ impl Root {
                 .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
                 .child(div().relative().flex_none().child(art).child(play))
                 .child(
-                    div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(name),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .truncate()
+                        .child(name),
                 )
         };
         let liked = tile("quick-liked".into(), "Liked Songs".into(), liked_tile(56., 8.), View::Liked, cx);

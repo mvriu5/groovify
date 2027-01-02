@@ -41,7 +41,7 @@ impl Root {
         ))
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (kind, title, detail, tile) = match &self.view {
             View::Liked => ("Library", "Liked Songs".into(), None, liked_tile(112., 10.)),
             View::Playlist(p) => {
@@ -79,6 +79,32 @@ impl Root {
             View::Playlist(p) if self.playlists.iter().any(|own| own.id == p.id) => Some(p.clone()),
             _ => None,
         };
+        let more = playlist.map(|playlist| {
+            round_button("playlist-more", "Playlist options", "more", 20., theme::MUTED)
+                .tooltip(player::tip("Playlist options"))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open_menu(event.position(), menu::Target::Playlist(playlist.clone()), window, cx)
+                }))
+        });
+        // Narrow windows place the actions below the title to leave it the full width.
+        let stacked = !wide && !is_search;
+        let playable = (!self.tracks.is_empty()).then(|| {
+            let shuffle = round_button("shuffle-all", "Shuffle", "shuffle", 20., shuffle)
+                .tooltip(player::tip("Shuffle"))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx)));
+            let size = if stacked { 40. } else { 48. };
+            let play = self.play_button("play-all", size, mine && self.playing, self.accent).on_click(cx.listener(
+                move |this, _, _, cx| if mine { this.play_pause(cx) } else { this.play(None, cx) },
+            ));
+            (active_dot(shuffle, self.shuffle, self.accent), play)
+        });
+        let (shuffle, play) = playable.unzip();
+        let actions = if stacked {
+            div().h_10().mt_1().flex().items_center().gap_2().children(play).children(shuffle).children(more)
+        } else {
+            div().flex_none().flex().items_center().gap_5().children(more).children(shuffle).children(play)
+        };
+        let (beside, below) = if stacked { (None, Some(actions)) } else { (Some(actions), None) };
         div()
             .px_6()
             .pb_5()
@@ -94,11 +120,11 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(12.)).text_color(theme::MUTED).child(kind))
+                    .when(!stacked, |s| s.child(div().text_size(px(12.)).text_color(theme::MUTED).child(kind)))
                     .child(
                         div()
-                            .text_size(px(30.))
-                            .line_height(px(38.))
+                            .text_size(px(if stacked { 26. } else { 30. }))
+                            .line_height(px(if stacked { 34. } else { 38. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate()
                             .child(title),
@@ -119,24 +145,10 @@ impl Root {
                                     s.child(skeleton::pulse("skeleton-meta", 0., skeleton::bar(120., 9.)))
                                 }),
                         )
-                    }),
+                    })
+                    .children(below),
             )
-            .when_some(playlist, |s, playlist| {
-                s.child(round_button("playlist-more", "Playlist options", "more", 20., theme::MUTED).on_click(
-                    cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.open_menu(event.position(), menu::Target::Playlist(playlist.clone()), window, cx)
-                    }),
-                ))
-            })
-            .when(!self.tracks.is_empty(), |s| {
-                s.child(
-                    round_button("shuffle-all", "Shuffle", "shuffle", 20., shuffle)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx))),
-                )
-                .child(self.play_button("play-all", 48., mine && self.playing, self.accent).on_click(cx.listener(
-                    move |this, _, _, cx| if mine { this.play_pause(cx) } else { this.play(None, cx) },
-                )))
-            })
+            .children(beside)
     }
 
     /// Show matching albums and playlists in a single tabbed row like the sidebar.
@@ -381,6 +393,7 @@ impl Root {
                     ),
                 )
             })
+            .child(more)
             .child(
                 div()
                     .w_10()
@@ -390,7 +403,6 @@ impl Root {
                     .text_color(theme::FAINT)
                     .child(clock(track.duration_ms)),
             )
-            .child(more)
     }
 
     fn render_row(&self, index: usize, wide: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -424,25 +436,31 @@ impl Root {
         };
         self.backdrop()
             .child(title_bar())
-            .child(self.render_header(cx))
+            .child(self.render_header(wide, cx))
             .children(self.render_found(cx))
             .children(self.render_load_error(cx))
             .when_some(message, |s, message| {
                 s.child(div().px_6().py_4().text_size(px(14.)).text_color(theme::MUTED).child(message))
             })
             .child(
-                uniform_list(
-                    "tracks",
-                    self.rows(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|index| this.render_row(index, wide, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.list_scroll)
-                .flex_1()
-                .min_h_0()
-                .pb_4()
-                .when(self.stale, |s| s.opacity(0.4)),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "tracks",
+                            self.rows(),
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|index| this.render_row(index, wide, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.list_scroll)
+                        .size_full()
+                        .pb_4()
+                        .when(self.stale, |s| s.opacity(0.4)),
+                    )
+                    .child(self.render_scrollbar(cx)),
             )
     }
 

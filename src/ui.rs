@@ -30,6 +30,7 @@ mod home;
 mod library;
 mod menu;
 mod player;
+mod scrollbar;
 mod settings;
 mod sidebar;
 mod skeleton;
@@ -114,6 +115,8 @@ pub struct Root {
     cover_accent: Rgba,
 
     drag: Option<(Slider, f32)>,
+    /// Distance from the top of the scrollbar thumb to the pointer while dragging.
+    scroll_grab: Option<Pixels>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
 
@@ -211,6 +214,7 @@ impl Root {
             source: None,
             before_play: None,
             drag: None,
+            scroll_grab: None,
             seek_bounds: Default::default(),
             volume_bounds: Default::default(),
             notice: None,
@@ -701,6 +705,10 @@ impl Root {
     }
 
     fn drag_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(grab) = self.scroll_grab {
+            self.drag_scrollbar(event.position.y - grab);
+            return cx.notify();
+        }
         let Some((slider, _)) = self.drag else { return };
         let value = self.slider_value(slider, event.position.x);
         self.drag = Some((slider, value));
@@ -711,6 +719,7 @@ impl Root {
     }
 
     fn drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_grab = None;
         if let Some((Slider::Seek, value)) = self.drag.take()
             && let Some(now) = &self.now
         {
@@ -730,7 +739,9 @@ impl Root {
         cx: &mut Context<Self>,
         action: fn(&mut Self, &mut Context<Self>),
     ) -> Stateful<Div> {
-        round_button(id, label, icon, 18., color).on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+        round_button(id, label, icon, 18., color)
+            .tooltip(player::tip(label))
+            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
     }
 
     fn play_button(&self, id: &'static str, size: f32, playing: bool, color: Rgba) -> Stateful<Div> {
@@ -754,8 +765,17 @@ impl Root {
         let duration = self.now.as_ref()?.duration_ms;
         let fraction = position?;
         if duration == 0 { return None }
-        Some(div().absolute().bottom(px(if id == "seek" { 64. } else { 22. }))
-            .left(relative(fraction)).ml(px(-27.)).w(px(54.))
+        // The narrow player places the slider on its top edge, so keep the label inside the window.
+        let edge = id == "seek" && self.player.narrow;
+        let bubble = div().absolute().w(px(54.)).map(|s| {
+            if edge {
+                let width = f32::from(self.seek_bounds.get().size.width);
+                s.bottom(px(18.)).left(px((width * fraction - 27.).min(width - 58.).max(4.)))
+            } else {
+                s.bottom(px(if id == "seek" { 64. } else { 22. })).left(relative(fraction)).ml(px(-27.))
+            }
+        });
+        Some(bubble
             .py_1().text_center().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
             .rounded_md().bg(rgb(0x303033)).text_color(theme::TEXT).shadow_md()
             .invisible().group_hover(id, |s| s.visible())
@@ -1042,6 +1062,22 @@ fn round_button(
         .cursor_pointer()
         .hover(|s| s.bg(theme::ACTIVE))
         .child(glyph(icon, size, color))
+}
+
+/// Mark an active toggle with a dot, since the accent can be close to gray.
+fn active_dot(button: Stateful<Div>, on: bool, color: Rgba) -> Stateful<Div> {
+    button.relative().when(on, |s| {
+        s.child(
+            div()
+                .absolute()
+                .bottom(px(1.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(div().size(px(4.)).rounded_full().bg(color)),
+        )
+    })
 }
 
 fn glyph(name: &'static str, size: f32, color: Rgba) -> impl IntoElement {

@@ -13,7 +13,7 @@ use gpui::{
     div, prelude::*, px, relative, rgb,
 };
 
-use super::{Root, Slider, clock, cover, glyph};
+use super::{Root, Slider, active_dot, clock, cover, glyph};
 use crate::{
     platform,
     input::{InputEvent, TextInput},
@@ -22,6 +22,8 @@ use crate::{
 };
 
 const BAR: f32 = 88.;
+/// Below this width, the seek bar moves to the top edge of the player.
+const NARROW: f32 = 820.;
 
 pub struct State {
     mini: Option<AnyWindowHandle>,
@@ -29,6 +31,7 @@ pub struct State {
     previous_art: Option<((SharedString, SharedString), Instant)>,
     tint: Option<(Rgba, Instant)>,
     pub(super) preview: Option<f32>,
+    pub(super) narrow: bool,
     window: AnyWindowHandle,
     devices: Vec<Device>,
     menu: Option<devices::Menu>,
@@ -58,6 +61,7 @@ impl State {
             previous_art: None,
             tint: None,
             preview: None,
+            narrow: false,
             window: window.window_handle(),
             devices: Vec::new(),
             menu: None,
@@ -94,6 +98,7 @@ impl Root {
 
     pub(super) fn update_player_art(&mut self, window: &Window) {
         self.accent = self.tint(window);
+        self.player.narrow = f32::from(window.viewport_size().width) < NARROW;
         let art = self.now.as_ref().map(|song| (song.cover.clone(), song.album.clone()));
         if self.player.art != art {
             self.player.previous_art = self.player.art.take().map(|old| (old, Instant::now()));
@@ -188,13 +193,23 @@ impl Root {
         let progress = match self.drag {
             Some((Slider::Seek, value)) => value,
             _ => self.position_ms() as f32 / duration.max(1) as f32,
-        };
+        }
+        .clamp(0., 1.);
+        let elapsed = (progress * duration as f32) as u32;
         let toggle = |on: bool| if on { self.accent } else { theme::MUTED };
         let time = |ms: u32| {
             div().w_10().flex_none().text_size(px(12.)).text_color(theme::FAINT).child(clock(ms))
         };
+        let narrow = self.player.narrow;
+        // Equal sides keep the playback buttons centered.
+        let side = |s: Div| if narrow { s.flex_1() } else { s.w(relative(0.27)).flex_none() };
+        let (repeat_label, repeat_on) = match self.repeat {
+            Repeat::Off => ("Repeat", false),
+            Repeat::All => ("Repeat: all", true),
+            Repeat::One => ("Repeat: one", true),
+        };
         let repeat_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
-        let track = div().w(relative(0.27)).flex_none().min_w_0().flex().items_center().gap_3().map(|s| {
+        let track = side(div()).min_w_0().flex().items_center().gap_3().map(|s| {
             let Some(now) = &self.now else {
                 return s.child(div().text_size(px(13.)).text_color(theme::FAINT).truncate().child("Nothing selected"));
             };
@@ -246,12 +261,11 @@ impl Root {
             .px_5()
             .flex()
             .items_center()
-            .gap_5()
+            .map(|s| if narrow { s.gap_3() } else { s.gap_5() })
             .child(track)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .map(|s| if narrow { s.flex_none() } else { s.flex_1().min_w_0() })
                     .flex()
                     .flex_col()
                     .items_center()
@@ -260,10 +274,14 @@ impl Root {
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .child(self.icon_button(
-                                "shuffle", "Shuffle", "shuffle", toggle(self.shuffle), cx,
-                                Self::toggle_shuffle,
+                            .map(|s| if narrow { s.gap_1() } else { s.gap_3() })
+                            .child(active_dot(
+                                self.icon_button(
+                                    "shuffle", "Shuffle", "shuffle", toggle(self.shuffle), cx,
+                                    Self::toggle_shuffle,
+                                ),
+                                self.shuffle,
+                                self.accent,
                             ))
                             .child(self.icon_button("previous", "Previous", "prev", theme::TEXT, cx, |this, _| {
                                 this.send(Command::Previous)
@@ -275,35 +293,50 @@ impl Root {
                             .child(self.icon_button("next", "Next", "next", theme::TEXT, cx, |this, _| {
                                 this.send(Command::Next)
                             }))
-                            .child(self.icon_button(
-                                "repeat", "Repeat", repeat_icon, toggle(self.repeat != Repeat::Off), cx,
-                                Self::cycle_repeat,
+                            .child(active_dot(
+                                self.icon_button(
+                                    "repeat", repeat_label, repeat_icon, toggle(repeat_on), cx,
+                                    Self::cycle_repeat,
+                                ),
+                                repeat_on,
+                                self.accent,
                             )),
                     )
-                    .child(
+                    .child(if narrow {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::FAINT)
+                            .child(format!("{} / {}", clock(elapsed), clock(duration)))
+                    } else {
                         div()
                             .w_full()
                             .max_w(px(560.))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(time((progress * duration as f32) as u32).text_right())
-                            .child(self.slider(Slider::Seek, progress.clamp(0., 1.), cx))
-                            .child(time(duration)),
-                    ),
+                            .child(time(elapsed).text_right())
+                            .child(self.slider(Slider::Seek, progress, cx))
+                            .child(time(duration))
+                    }),
             )
-            .child(self.render_controls(cx));
+            .child(self.render_controls(side(div()), cx));
         div()
+            .relative()
             .flex_none()
             .w_full()
             .bg(theme::SIDEBAR)
             .border_t_1()
             .border_color(theme::LINE)
             .child(bar)
+            .when(narrow, |s| {
+                s.child(
+                    div().absolute().top(px(-8.)).left_0().right_0().flex().child(self.slider(Slider::Seek, progress, cx)),
+                )
+            })
     }
 
     /// Devices, volume and full screen on the right.
-    fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_controls(&self, side: Div, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let locked = self.player.volume_locked();
         let open = self.player.menu.is_some();
         let remote = self.player.active_device().is_some_and(|device| !device.local);
@@ -322,15 +355,13 @@ impl Root {
                     .child(div().flex_1().h(px(4.)).rounded_full().bg(theme::TRACK))
                     .into_any_element();
             }
-            let icon = if self.volume > 0. { "volume" } else { "mute" };
-            s.child(self.icon_button("mute", "Mute", icon, theme::MUTED, cx, Self::toggle_mute))
+            let (icon, label) = if self.volume > 0. { ("volume", "Mute") } else { ("mute", "Unmute") };
+            s.child(self.icon_button("mute", label, icon, theme::MUTED, cx, Self::toggle_mute))
                 .child(self.slider(Slider::Volume, self.volume, cx))
                 .into_any_element()
         });
-        div()
-            .w(relative(0.27))
-            .min_w(px(188.))
-            .flex_none()
+        side
+            .when(!self.player.narrow, |s| s.min_w(px(188.)))
             .flex()
             .items_center()
             .justify_end()
@@ -348,8 +379,11 @@ impl Root {
             )
             .child(volume)
             .child(self.icon_button("mini", "Mini player", "mini",
-                if self.player.mini.is_some() { self.accent } else { theme::MUTED }, cx, Self::toggle_mini).tooltip(tip("Mini player")))
-            .child(self.icon_button("fullscreen", "Full screen", "expand", theme::MUTED, cx, Self::open_fullscreen))
+                if self.player.mini.is_some() { self.accent } else { theme::MUTED }, cx, Self::toggle_mini))
+            // The cover opens full screen too, so narrow windows give this space to the title.
+            .when(!self.player.narrow, |s| {
+                s.child(self.icon_button("fullscreen", "Full screen", "expand", theme::MUTED, cx, Self::open_fullscreen))
+            })
     }
 }
 
@@ -379,6 +413,6 @@ impl Render for Tip {
     }
 }
 
-fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub(super) fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_, cx| cx.new(|_| Tip(text.into())).into()
 }

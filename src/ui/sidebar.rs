@@ -51,7 +51,8 @@ impl Root {
                                 6.,
                                 cx,
                             )))
-                            .child(sidebar_text("Liked Songs".into(), None, self.name_color(&View::Liked))),
+                            .child(sidebar_text("Liked Songs".into(), None, self.name_color(&View::Liked)))
+                            .children(self.playing_mark(&View::Liked)),
                     ),
             )
             .child(
@@ -72,11 +73,11 @@ impl Root {
                     .child(div().flex_1())
                     .when(self.tab == Tab::Playlists, |s| {
                         s.child(
-                            round_button("new-playlist", "New playlist", "plus", 16., theme::MUTED).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            round_button("new-playlist", "New playlist", "plus", 16., theme::MUTED)
+                                .tooltip(player::tip("New playlist"))
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_dialog(menu::Dialog::Create { uris: Vec::new() }, window, cx)
-                                }),
-                            ),
+                                })),
                         )
                     }),
             )
@@ -185,7 +186,12 @@ impl Root {
         let (view, id, name, detail, cover_url) = match self.tab {
             Tab::Playlists => {
                 let p = self.playlists.get(index)?;
-                let detail = (!p.own).then(|| p.owner.clone());
+                let detail = if p.own {
+                    let unit = if p.total == 1 { "track" } else { "tracks" };
+                    (p.total > 0).then(|| format!("{} {unit}", p.total).into())
+                } else {
+                    Some(p.owner.clone())
+                };
                 (View::Playlist(p.clone()), &p.id, &p.name, detail, &p.cover)
             }
             Tab::Albums => {
@@ -197,6 +203,7 @@ impl Root {
         let group = SharedString::from(format!("row-{id}"));
         let play = self.cover_play(view.clone(), group.clone(), 36., 6., cx);
         let color = self.name_color(&view);
+        let playing = self.playing_mark(&view);
         let row = sidebar_row(ElementId::Name(id.clone()), name.clone(), same_view(&self.view, &view))
             .on_hover(self.prefetch_on_hover(view.clone(), cx))
             .on_click(cx.listener(move |this, _, _, cx| this.open(view.clone(), cx)))
@@ -210,13 +217,18 @@ impl Root {
             })
             .group(group.clone())
             .child(div().relative().flex_none().child(cover(cover_url, name, 36., 6.)).child(play))
-            .child(sidebar_text(name.clone(), detail, color));
+            .child(sidebar_text(name.clone(), detail, color))
+            .children(playing);
         Some(row.into_any_element())
     }
 
     /// Highlight the playing list with the accent color.
-    fn name_color(&self, view: &View) -> Rgba {
+    pub(super) fn name_color(&self, view: &View) -> Rgba {
         if self.is_source(view) { self.accent } else { theme::TEXT }
+    }
+
+    fn playing_mark(&self, view: &View) -> Option<impl IntoElement + use<>> {
+        (self.playing && self.is_source(view)).then(|| glyph("volume", 15., self.accent))
     }
 
     /// Prefetch content after a short hover.
