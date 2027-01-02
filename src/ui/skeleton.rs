@@ -54,8 +54,8 @@ pub fn track(index: usize, height: f32, art: Option<f32>, album: bool) -> AnyEle
         .when_some(art, |s, size| s.child(block(size, 5.)))
         .child(lines(index, 210.))
         .when(album, |s| s.child(div().w(relative(0.32)).flex_none().child(bar(varied(index + 1, 130.), 9.))))
-        .child(div().w_10().flex_none().flex().justify_end().child(bar(30., 8.)))
-        .child(div().w_8().flex_none());
+        .child(div().w_8().flex_none())
+        .child(div().w_10().flex_none().flex().justify_end().child(bar(30., 8.)));
     pulse(("skeleton-track", index), index as f32 * 0.06, row)
 }
 
